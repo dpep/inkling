@@ -4659,7 +4659,7 @@ mod tests {
         let line = super::recall_summary(&recall, then);
         let _ = std::fs::remove_dir_all(&dir);
         assert!(
-            line.starts_with("can't write: the file is read-only ("),
+            line.starts_with("can't write: recall.db is read-only; make it writable"),
             "{line}"
         );
     }

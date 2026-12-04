@@ -128,6 +128,10 @@ impl Recall {
                 std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
             }
             create_private(&self.path).map_err(|e| e.to_string())?;
+        } else if let Some(error) = self.read_only() {
+            // Before SQLite opens it: it would create the sidecars with the
+            // file's mode, and they would stay read-only once it was fixed.
+            return Err(error);
         }
         let mut connection = Connection::open(&self.path).map_err(|e| e.to_string())?;
         connection.busy_timeout(BUSY).map_err(|e| e.to_string())?;
@@ -146,8 +150,9 @@ impl Recall {
         }
         // A file this process can't write gets no sidecars either: SQLite
         // would create them with the file's mode, and they would stay
-        // read-only after the file's permissions were fixed.
-        let immutable = !writable(&self.path);
+        // read-only after the file's permissions were fixed. A read-only
+        // sidecar would fail the read.
+        let immutable = self.read_only().is_some();
         let (connection, version) = match read_only(&self.path, immutable) {
             Err(rusqlite::Error::SqliteFailure(ref e, _))
                 if e.extended_code == rusqlite::ffi::SQLITE_READONLY_DIRECTORY =>
@@ -412,8 +417,8 @@ impl Recall {
     /// failure, so without this nobody would see an index that stopped
     /// filling.
     fn unwritable(&self) -> Option<String> {
-        if !writable(&self.path) {
-            return Some("the file is read-only".into());
+        if let Some(error) = self.read_only() {
+            return Some(error);
         }
         let probe = || -> rusqlite::Result<()> {
             let connection = Connection::open_with_flags(
@@ -437,6 +442,20 @@ impl Recall {
             Err(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) => None,
             Err(e) => Some(e.to_string()),
         }
+    }
+
+    /// The index or a sidecar of it this process can't write, named with the
+    /// way out.
+    fn read_only(&self) -> Option<String> {
+        let path = self.path.display();
+        ["", "-wal", "-shm"]
+            .iter()
+            .map(|suffix| PathBuf::from(format!("{path}{suffix}")))
+            .find(|file| file.is_file() && !writable(file))
+            .map(|file| {
+                let name = file.file_name().unwrap_or_default().to_string_lossy();
+                format!("{name} is read-only; make it writable, or delete {path}* to start over")
+            })
     }
 
     /// Everything matching `query`, best first.
@@ -2096,6 +2115,37 @@ mod tests {
         assert_eq!(recall.summary().unwrap().unwrap().unwritable, None);
         recall.readings(Utc::now(), &[(pr(2), sighting("Two", State::Open))], &[]);
         assert_eq!(recall.search(&query(&[])).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn writing_a_read_only_index_leaves_nothing_behind_to_fix() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_dir, recall) = scratch();
+        recall.readings(Utc::now(), &[(pr(1), sighting("One", State::Open))], &[]);
+        let mode = |m| std::fs::set_permissions(recall.path(), std::fs::Permissions::from_mode(m));
+        mode(0o400).unwrap();
+        recall.readings(Utc::now(), &[(pr(2), sighting("Two", State::Open))], &[]);
+        for suffix in ["-wal", "-shm"] {
+            let sidecar = format!("{}{suffix}", recall.path().display());
+            assert!(!Path::new(&sidecar).exists(), "a write created {sidecar}");
+        }
+        mode(0o600).unwrap();
+        recall.readings(Utc::now(), &[(pr(3), sighting("Three", State::Open))], &[]);
+        assert_eq!(recall.search(&query(&[])).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_read_only_sidecar_is_named_with_the_way_out() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_dir, recall) = scratch();
+        recall.readings(Utc::now(), &[(pr(1), sighting("One", State::Open))], &[]);
+        let path = recall.path().display().to_string();
+        let shm = format!("{path}-shm");
+        std::fs::write(&shm, b"").unwrap();
+        std::fs::set_permissions(&shm, std::fs::Permissions::from_mode(0o400)).unwrap();
+        let error = recall.summary().unwrap().unwrap().unwritable.unwrap();
+        assert!(error.starts_with("recall.db-shm is read-only"), "{error}");
+        assert!(error.contains(&format!("delete {path}*")), "{error}");
     }
 
     #[test]
