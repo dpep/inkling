@@ -1443,7 +1443,9 @@ pull request named by a bare number](#not-built-and-what-would-change-that).
 - `PRAGMA user_version` counts the steps of a migration ladder. A write
   applies the missing steps inside its `BEGIN IMMEDIATE`, re-reading the
   version under the lock, so two processes never both migrate. A file newer
-  than the build is left alone, as `watches.json` is.
+  than the build is left alone, as `watches.json` is. A read of an older file
+  refuses, saying it upgrades on the next write, since reads are written
+  against this build's columns.
 - Reads open the file read-only, so they never create, convert or migrate it;
   a file no Inkling has written reads as an empty index. A file this process
   can't write, or one in a directory it can't write, is opened immutable: WAL

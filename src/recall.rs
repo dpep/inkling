@@ -158,6 +158,13 @@ impl Recall {
         match version {
             0 => Ok(None),
             v if v > MIGRATIONS.len() as i64 => Err(too_new(&self.path, v)),
+            // Reads are written against this build's columns, and a read
+            // never migrates.
+            v if v < MIGRATIONS.len() as i64 => Err(format!(
+                "the recall index {} is from an older version of Inkling ({v}); it upgrades the \
+                 next time a reading or the post-tool hook writes to it",
+                self.path.display()
+            )),
             _ => Ok(Some(connection)),
         }
     }
@@ -2035,6 +2042,9 @@ mod tests {
         )
         .unwrap();
         drop(v1);
+        // A read doesn't migrate, and says so rather than failing on a column.
+        let error = recall.search(&query(&["old"])).unwrap_err();
+        assert!(error.contains("older version"), "{error}");
         // The first write migrates; the old remark is still deduplicated by
         // where it came from.
         let mut read = sighting("Old row", State::Open);
