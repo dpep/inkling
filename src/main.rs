@@ -724,7 +724,10 @@ fn run(cli: &Cli) -> Result<i32, String> {
                 }
                 Err(error) => println!("watching    unknown: {}", refused_store(error)),
             }
-            println!("recall      {}", recall_summary(&recall_store(&cli.common)));
+            println!(
+                "recall      {}",
+                recall_summary(&recall_store(&cli.common), Utc::now())
+            );
 
             println!();
             serve_out(&inkling::serve::read_status(&serve_config(
@@ -2372,11 +2375,16 @@ fn present(flag: &str, value: Option<&str>) -> Result<Option<String>, String> {
     }
 }
 
-/// One line on the recall index: how much it holds, since when, and where.
-fn recall_summary(recall: &inkling::recall::Recall) -> String {
+/// One line on the recall index: how much it holds, since when, when it was
+/// last written, and where — or why it can't be written.
+fn recall_summary(recall: &inkling::recall::Recall, now: DateTime<Utc>) -> String {
     let at = tildify(recall.path());
     match recall.summary() {
         Ok(None) => format!("empty ({at})"),
+        Ok(Some(inkling::recall::Summary {
+            unwritable: Some(error),
+            ..
+        })) => format!("can't write: {error} ({at})"),
         Ok(Some(summary)) => {
             let since = summary
                 .since
@@ -2389,8 +2397,14 @@ fn recall_summary(recall: &inkling::recall::Recall) -> String {
                     )
                 })
                 .unwrap_or_default();
+            let written = summary
+                .last_written
+                .as_deref()
+                .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
+                .map(|t| format!(", last written {} ago", humanize(now - t.to_utc())))
+                .unwrap_or_default();
             format!(
-                "{} items, {} written by sessions{since}, {} KiB ({at})",
+                "{} items, {} written by sessions{since}, {} KiB{written} ({at})",
                 summary.items,
                 summary.written,
                 summary.bytes.div_ceil(1024)
@@ -4424,6 +4438,35 @@ mod tests {
         assert_eq!(lines[2], "    you opened, wrote · @sarah");
         assert_eq!(lines[3], "    > the web [services] client");
         assert!(lines.iter().all(|line| !line.starts_with("inkling:")));
+    }
+
+    #[test]
+    fn status_says_when_recall_was_written_and_when_it_cannot_be() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir =
+            std::env::temp_dir().join(format!("inkling-recall-status-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("recall.db");
+        let _ = std::fs::remove_file(&path);
+        let recall = inkling::recall::Recall::new(&path);
+        let then: DateTime<Utc> = "2026-12-01T09:00:00Z".parse().unwrap();
+        recall.notes(
+            then,
+            "s",
+            &[inkling::recall::Note::Did {
+                reference: pr(1),
+                action: "viewed".into(),
+            }],
+        );
+        let line = super::recall_summary(&recall, then + TimeDelta::hours(2));
+        assert!(line.contains(", last written 2h00m ago ("), "{line}");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).unwrap();
+        let line = super::recall_summary(&recall, then);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            line.starts_with("can't write: attempt to write a readonly database ("),
+            "{line}"
+        );
     }
 
     #[test]

@@ -332,6 +332,15 @@ impl Recall {
         let since = connection
             .query_row("SELECT min(first_seen) FROM items", [], |row| text(row, 0))
             .map_err(|e| self.unreadable(e))?;
+        // A comment's time is when it was made, never later than the write
+        // that logged it; everything else is stamped when written.
+        let last_written = connection
+            .query_row(
+                "SELECT max((SELECT max(at) FROM log), (SELECT max(last_seen) FROM items))",
+                [],
+                |row| text(row, 0),
+            )
+            .map_err(|e| self.unreadable(e))?;
         let bytes = ["", "-wal", "-shm"]
             .iter()
             .filter_map(|suffix| {
@@ -345,8 +354,38 @@ impl Recall {
             items: count("SELECT count(*) FROM items")?,
             written: count("SELECT count(*) FROM log WHERE kind = 'said'")?,
             since,
+            last_written,
             bytes,
+            unwritable: self.unwritable(),
         }))
+    }
+
+    /// Why a write would fail now, if it would. A write only logs its
+    /// failure, so without this nobody would see an index that stopped
+    /// filling.
+    fn unwritable(&self) -> Option<String> {
+        let probe = || -> rusqlite::Result<()> {
+            let connection = Connection::open_with_flags(
+                &self.path,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+            )?;
+            connection.busy_timeout(BUSY)?;
+            connection.execute_batch("BEGIN IMMEDIATE")?;
+            // A write of its own, rolled back: taking the lock alone succeeds
+            // on a read-only file in WAL mode.
+            let wrote = connection
+                .prepare("SELECT 1 FROM items, log, search LIMIT 0")
+                .map(drop)
+                .and_then(|()| connection.execute_batch("CREATE TABLE probe (x)"));
+            connection.execute_batch("ROLLBACK")?;
+            wrote
+        };
+        match probe() {
+            Ok(()) => None,
+            // Somebody else is writing it, so it can be written.
+            Err(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) => None,
+            Err(e) => Some(e.to_string()),
+        }
     }
 
     /// Everything matching `query`, best first.
@@ -559,8 +598,13 @@ pub struct Summary {
     pub written: u64,
     /// The first item's first sighting.
     pub since: Option<String>,
+    /// About when anything was last written: a hook or server that stopped
+    /// writing shows here.
+    pub last_written: Option<String>,
     /// On disk, write-ahead log and its index included.
     pub bytes: u64,
+    /// Why a write would fail, when one would.
+    pub unwritable: Option<String>,
 }
 
 /// What to look for. Every field narrows; none given lists by time.
@@ -1255,10 +1299,80 @@ mod tests {
                 text: "hi".into(),
             }],
         );
+        let before = std::fs::read(recall.path()).unwrap();
         let summary = recall.summary().unwrap().unwrap();
+        assert_eq!(
+            std::fs::read(recall.path()).unwrap(),
+            before,
+            "probing writes nothing"
+        );
         assert_eq!((summary.items, summary.written), (1, 1));
         assert!(summary.bytes > 0);
         assert!(summary.since.is_some());
+        assert_eq!(summary.unwritable, None);
+    }
+
+    #[test]
+    fn a_summary_says_when_it_was_last_written() {
+        let (_dir, recall) = scratch();
+        let mut read = sighting("One", State::Open);
+        read.discussion = Some(Discussion {
+            remarks: vec![Remark {
+                id: "IC_1".into(),
+                at: "2024-04-29T10:00:00Z".parse().unwrap(),
+                by: "@sarah".into(),
+                lines: 0,
+                body: true,
+                approval: false,
+            }],
+            total: 1,
+            complete_after: None,
+        });
+        let at: DateTime<Utc> = "2026-12-01T09:00:00Z".parse().unwrap();
+        recall.readings(at, &[(pr(1), read)], &[]);
+        let summary = recall.summary().unwrap().unwrap();
+        assert_eq!(
+            summary.last_written.as_deref(),
+            Some("2026-12-01T09:00:00Z")
+        );
+        recall.notes(
+            at + chrono::TimeDelta::hours(1),
+            "s",
+            &[Note::Did {
+                reference: pr(1),
+                action: "viewed".into(),
+            }],
+        );
+        let summary = recall.summary().unwrap().unwrap();
+        assert_eq!(
+            summary.last_written.as_deref(),
+            Some("2026-12-01T10:00:00Z")
+        );
+    }
+
+    #[test]
+    fn a_summary_says_when_the_index_cannot_be_written() {
+        use std::os::unix::fs::PermissionsExt;
+        let unwritable = |break_it: &dyn Fn(&Path)| {
+            let (_dir, recall) = scratch();
+            recall.readings(Utc::now(), &[(pr(1), sighting("One", State::Open))], &[]);
+            break_it(recall.path());
+            recall.summary().unwrap().unwrap().unwritable
+        };
+        let read_only = unwritable(&|path| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o400)).unwrap()
+        });
+        assert!(
+            read_only.as_ref().is_some_and(|e| e.contains("readonly")),
+            "{read_only:?}"
+        );
+        let dropped = unwritable(&|path| {
+            Connection::open(path)
+                .unwrap()
+                .execute_batch("DROP TABLE search")
+                .unwrap()
+        });
+        assert!(dropped.is_some_and(|e| e.contains("search")));
     }
 
     fn event(reference: Reference, detail: &str) -> Event {
