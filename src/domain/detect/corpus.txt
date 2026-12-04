@@ -310,7 +310,6 @@ gh pr comment https://github.com/o/r/pull/7 --body "unclosed
 >>>>>
 # wrong: an unclosed quote can't be read
 touched github.com/o/r#7 <gh pr comment>
-said github.com/o/r#7 title=None text="unclosed"
 =====
 gh pr review https://github.com/o/r/pull/7 --approve 2>&1 | tail
 -----

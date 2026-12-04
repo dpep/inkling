@@ -69,7 +69,9 @@ pub fn said(command: &str, created: Option<&Reference>, hosts: &[String]) -> Vec
         let Some(at) = run_at(command, write.verb) else {
             continue;
         };
-        let words = words(&command[at + write.verb.len()..]);
+        let Some(words) = words(&command[at + write.verb.len()..]) else {
+            continue;
+        };
         let title = value(&words, write.title);
         let body = value(&words, write.body);
         let text = match (&title, body) {
@@ -163,10 +165,11 @@ fn value(words: &[Word], flags: &[&str]) -> Option<String> {
 /// only the shell knows: a variable, a command substitution, a backtick.
 type Word = Option<String>;
 
-/// The words of one simple command, up to the end of its shell segment. Not a
-/// shell: enough quoting to read a body back, and the one heredoc form agents
-/// write bodies with — `--body "$(cat <<'EOF'` … `EOF` … `)"`.
-fn words(command: &str) -> Vec<Word> {
+/// The words of one simple command, up to the end of its shell segment or a
+/// redirection. Not a shell: enough quoting to read a body back, and the one
+/// heredoc form agents write bodies with — `--body "$(cat <<'EOF'` … `EOF` …
+/// `)"`. `None` for a quote never closed, whose words can't be told apart.
+fn words(command: &str) -> Option<Vec<Word>> {
     let chars: Vec<char> = command.chars().collect();
     let mut out = Vec::new();
     let mut word = String::new();
@@ -185,6 +188,13 @@ fn words(command: &str) -> Vec<Word> {
         let c = chars[i];
         match c {
             '\n' | ';' | '|' | '&' => break,
+            '<' | '>' => {
+                // `2>&1`: the digits were a file descriptor, not a word.
+                if !opaque && word.chars().all(|c| c.is_ascii_digit()) {
+                    started = false;
+                }
+                break;
+            }
             ' ' | '\t' => finish(&mut out, &mut word, &mut started, &mut opaque),
             '\\' => {
                 started = true;
@@ -201,6 +211,9 @@ fn words(command: &str) -> Vec<Word> {
                 while i < chars.len() && chars[i] != '\'' {
                     word.push(chars[i]);
                     i += 1;
+                }
+                if i == chars.len() {
+                    return None;
                 }
             }
             '"' => {
@@ -234,6 +247,9 @@ fn words(command: &str) -> Vec<Word> {
                     }
                     i += 1;
                 }
+                if i >= chars.len() {
+                    return None;
+                }
             }
             '$' if chars.get(i + 1) == Some(&'(') => {
                 started = true;
@@ -260,7 +276,7 @@ fn words(command: &str) -> Vec<Word> {
         i += 1;
     }
     finish(&mut out, &mut word, &mut started, &mut opaque);
-    out
+    Some(out)
 }
 
 /// `$(cat <<'EOF'` at `at`: the heredoc's body, and where its `)` is. `None`
@@ -456,6 +472,25 @@ mod tests {
             &hosts(),
         );
         assert_eq!(said[0].text, "A \"quoted\" title\n\nplain");
+    }
+
+    #[test]
+    fn a_quote_never_closed_says_nothing() {
+        for body in [r#""half"#, "'half"] {
+            let command = format!("gh pr create --title Recall --body {body}");
+            let said = said(&command, created().as_ref(), &hosts());
+            assert!(said.is_empty(), "{body}");
+        }
+    }
+
+    #[test]
+    fn a_redirection_ends_the_words() {
+        let said = said(
+            "gh pr create --title Recall 2>out.log --body Why",
+            created().as_ref(),
+            &hosts(),
+        );
+        assert_eq!(said[0].text, "Recall");
     }
 
     #[test]
