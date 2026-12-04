@@ -266,15 +266,13 @@ gh pr view 7 -R 'o/r x'
 -----
 
 >>>>>
-# wrong: not a repository name
-touched github.com/o/r x#7 <gh pr view>
+nothing
 =====
 gh pr view 7 -R "o/r;x"
 -----
 
 >>>>>
-# wrong: not a repository name
-touched github.com/o/r;x#7 <gh pr view>
+nothing
 =====
 echo $'it\'s' && git push
 >>>>>

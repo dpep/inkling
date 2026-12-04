@@ -371,8 +371,16 @@ pub(crate) fn numbered(words: &[Word], hosts: &[String]) -> Option<Reference> {
         _ => return None,
     };
     let host = hosts.iter().find(|h| h.eq_ignore_ascii_case(host))?;
-    (!owner.is_empty() && !name.is_empty())
+    (is_name(owner) && is_name(name))
         .then(|| Reference::pull_request(&host.to_lowercase(), owner, name, number))
+}
+
+/// A GitHub owner or repository name: what GitHub allows in one.
+fn is_name(part: &str) -> bool {
+    !part.is_empty()
+        && part
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
 /// Why a pull request command is noticed: its verb, or for `gh pr review`
