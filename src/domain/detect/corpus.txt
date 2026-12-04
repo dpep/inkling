@@ -211,16 +211,18 @@ https://github.com/o/r/pull/12
 title:	t
 body:	follows https://github.com/o/r/pull/5
 >>>>>
-# wrong: gh pr create prints the created pull request first
-nothing
+# two new pull requests: both watched, neither taken as the one made
+touched github.com/o/r#12 <gh pr view>
+touched github.com/o/r#5 <gh pr view>
 =====
 gh pr create --title t --body b && gh pr view --json body
 -----
 https://github.com/o/r/pull/12
 {"body":"see https://github.com/o/r/pull/5"}
 >>>>>
-# wrong: gh pr create prints the created pull request first
-nothing
+# two new pull requests: both watched, neither taken as the one made
+touched github.com/o/r#12 <gh pr view>
+touched github.com/o/r#5 <gh pr view>
 =====
 gh pr merge --squash 7 -R o/r
 -----
@@ -1064,8 +1066,9 @@ title:	t
 body:	Follow-up to https://github.com/o/r/pull/5
 url:	https://github.com/o/r/pull/12
 >>>>>
-# wrong: gh pr create prints the created pull request first
-nothing
+# two new pull requests: both watched, neither taken as the one made
+touched github.com/o/r#12 <gh pr view>
+touched github.com/o/r#5 <gh pr view>
 =====
 gh pr create --fill 2>&1
 -----
@@ -1469,3 +1472,19 @@ gh pr merge "$url"
 https://github.com/o/r/pull/31
 >>>>>
 touched github.com/o/r#31 <gh pr view>
+=====
+gh pr create --title t --body "Stacked on https://github.com/o/r/pull/5"
+-----
+https://github.com/o/r/pull/5
+https://github.com/o/r/pull/12
+>>>>>
+touched github.com/o/r#12 <gh pr create>
+said github.com/o/r#12 title=Some("t") text="t\n\nStacked on https://github.com/o/r/pull/5"
+=====
+gh pr create --title t --body b
+-----
+https://github.com/o/r/pull/12
+https://github.com/o/r/pull/13
+>>>>>
+touched github.com/o/r#12 <gh pr view>
+touched github.com/o/r#13 <gh pr view>

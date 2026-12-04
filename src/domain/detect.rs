@@ -355,9 +355,19 @@ pub fn touched(command: &str, output: &str, hosts: &[String]) -> Vec<(Reference,
     // The output is the whole line's, read for the first verb only: once
     // `gh pr view` has printed a body, every URL after it is prose.
     match ran.first() {
+        // Every pull request new to the output is watched; it is the one
+        // made only when there is exactly one.
         Some((Why::Create, _)) => {
-            if let Some(reference) = created(command, output, hosts) {
-                add(reference, Why::Create);
+            let named = detect(command, hosts);
+            let made = created(command, output, hosts);
+            for reference in detect(output, hosts) {
+                if !named.contains(&reference) {
+                    let why = match made == Some(reference.clone()) {
+                        true => Why::Create,
+                        false => Why::View,
+                    };
+                    add(reference, why);
+                }
             }
         }
         Some((Why::View, _)) | None => {}
@@ -1416,13 +1426,13 @@ mod touched_tests {
                 "github.com/o/r#6 gh pr create"
             ]
         );
-        assert!(
+        // Two it didn't name: both watched, but which one it made can't be told.
+        assert_eq!(
             tagged(
                 "gh pr create --fill",
                 "https://github.com/o/r/pull/5\nhttps://github.com/o/r/pull/6\n"
-            )
-            .is_empty(),
-            "two it didn't name: which one it made can't be told"
+            ),
+            ["github.com/o/r#5 gh pr view", "github.com/o/r#6 gh pr view"]
         );
     }
 
