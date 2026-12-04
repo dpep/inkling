@@ -1827,13 +1827,15 @@ fn captured(
     }
     let tools = slack_claude::ToolNames::new(config.slack.mcp.as_ref());
     if input.tool_name == tools.send {
-        let text = field(&input.tool_input, "message");
-        for (reference, _) in touched.iter().filter(|_| !text.trim().is_empty()) {
+        let text = field(&input.tool_input, "message").trim();
+        // A message has no title, so it is called what it starts with.
+        let title = text.lines().next().map(|line| line.trim().to_string());
+        for (reference, _) in touched.iter().filter(|_| !text.is_empty()) {
             notes.push(Note::Said {
                 reference: reference.clone(),
                 action: "wrote".into(),
-                title: None,
-                text: text.trim().to_string(),
+                title: title.clone(),
+                text: text.to_string(),
             });
         }
     }
@@ -4400,12 +4402,12 @@ mod tests {
     }
 
     #[test]
-    fn a_slack_post_is_recalled_with_what_it_said() {
+    fn a_slack_post_is_recalled_with_what_it_said_titled_by_its_first_line() {
         use inkling::recall::Note;
         let notes = captured_from(serde_json::json!({
             "session_id": "s",
             "tool_name": "mcp__claude_ai_Slack__slack_send_message",
-            "tool_input": {"channel_id": "C0123ABCD", "message": "ready for review?"},
+            "tool_input": {"channel_id": "C0123ABCD", "message": "\n*ready for review?*\nthe recall PR"},
             "tool_response": [{"type": "text", "text": "Message sent: https://acme.slack.com/archives/C0123ABCD/p1786596050245879"}]
         }));
         let posted = slack_message("C0123ABCD", "1786596050.245879");
@@ -4419,8 +4421,8 @@ mod tests {
                 Note::Said {
                     reference: posted,
                     action: "wrote".into(),
-                    title: None,
-                    text: "ready for review?".into()
+                    title: Some("*ready for review?*".into()),
+                    text: "*ready for review?*\nthe recall PR".into()
                 },
             ]
         );

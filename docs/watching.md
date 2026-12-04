@@ -1457,8 +1457,8 @@ pull request named by a bare number](#not-built-and-what-would-change-that).
   An item counts in a window if it was first seen there or has a log row
   there, and results without words come newest activity first.
 - The hook seeds an item's title from `gh pr create --title`, so a pull
-  request it opened has a name before the first reading. A reading's title
-  always wins.
+  request it opened has a name before the first reading. A Slack post it
+  sent is titled by its first line. A reading's title always wins.
 - There is no backfill. The index starts empty the day it ships.
 
 ## Not built, and what would change that
