@@ -354,15 +354,16 @@ Two caveats:
 ### What `post-tool` watches
 
 It is deliberately narrow: being wrong means a session told about something nobody asked for.
-A command counts only where the shell runs it, including inside `bash -c '…'`; one quoted as
-another program's argument doesn't.
+A command counts only where the shell runs it: on its own, after `;`, `&&`, `|` or `(`, inside
+`$(…)` or `bash -c '…'`, or behind a wrapper that runs it as it is (`timeout 60`, `env NAME=…`,
+`command`, `sudo`, a full path like `/opt/homebrew/bin/gh`). One quoted as another program's
+argument doesn't, nor does one in a heredoc or a comment.
 
 - `gh pr create|view|checks|ready|merge|edit|comment|review`: the pull request named in the
-  command's own arguments, up to any `--body` or `--title`, plus the URL `gh pr create` prints. A
-  URL counts, and so does a number given first with its repository: `gh pr view 33 --repo
-  you/repo` or `-R github.com/you/repo 33`. A bare `gh pr view 33` doesn't, since which
-  repository gh means depends on the checkout. A pull request linked from a description or a
-  comment doesn't count.
+  command's own arguments, plus the URL `gh pr create` prints. A URL counts, and so does a number
+  given first with its repository: `gh pr view 33 --repo you/repo` or `-R github.com/you/repo 33`.
+  A bare `gh pr view 33` doesn't, since which repository gh means depends on the checkout. A link
+  in a `--body`, `--title` or `--subject` doesn't count either: it names some other pull request.
 - `gh pr list` is not read at all: it names everybody's.
 - `acli jira workitem`: a Jira key only where it is an argument. Never a key-shaped word in
   output, where `UTF-8`, `SHA-256` and `CVE-2024` all qualify.
@@ -382,7 +383,7 @@ another program's argument doesn't.
   watching is told. `gh pr merge --auto` records nothing: that merge happens later.
 - `git push`: every open pull request whose head is exactly the repository and branch git reports
   it pushed to. A fork's pull request upstream counts; a stranger's branch of the same name never
-  does.
+  does. `--dry-run` (`-n`) pushed nothing, so it watches nothing.
 
 For a push, a branch the session already watches is touched without asking. A new branch GitHub
 offers to open a pull request for is skipped. Anything else costs one GitHub request (~0.5s,
@@ -398,51 +399,46 @@ reading is older than 60s and no server is running.
 
 ## Recall
 
-Inkling keeps a local index of everything it has already seen. That covers each
-reading's title and state, who commented, posted or merged and when, and every transition. It
-also covers what this machine's sessions did and wrote: the pull requests they
-opened, pushed, reviewed and commented on, with their titles and bodies, and what they
-posted to Slack. Nothing extra is fetched, so it only remembers what it already
-saw.
+`inkling recall` answers "what was that PR we worked on the other day?" from a local index of
+what Inkling has already seen: each title and state, every transition, who commented, reviewed,
+posted or merged and when, and what this machine's sessions did and wrote (the pull requests they
+opened, pushed, reviewed and commented on, with their titles and bodies, and what they posted to
+Slack). Nothing is fetched, so it remembers only what it saw.
 
 ```sh
-inkling recall                          # newest first
+inkling recall                          # newest activity first
 inkling recall web services             # any word, parts of words, any case
-inkling recall --since yesterday --mine # what our sessions worked on
+inkling recall --since yesterday --mine # what our sessions did yesterday
 inkling recall --who sarah --source github
 inkling recall --session 1f3a --json    # --ndjson too
 inkling recall https://github.com/acme/api/pull/7   # a link finds what it names
 ```
 
-`--since` and `--until` take `2d`, `today`, `yesterday`, a date or an RFC 3339
-time; a date means the start of that day, so `--until` excludes it. Results are
-ordered by when something last happened, not when Inkling read it, and stop at
-`--limit` (50), saying so on stderr when there were more. Each result gives:
+- `--since` and `--until` take `2d`, `today`, `yesterday`, a date or an RFC 3339 time. A date
+  means the start of that day, so `--until` excludes it.
+- `--who` matches the people who acted (a login, a Slack name, or part of one), and `--mine` what
+  your sessions did. With `--since` or `--until`, both mean within that window.
+- `--session` takes a prefix of a session id; one that matches two sessions is refused.
+- `--limit` (50) caps the results, saying so on stderr when there were more.
 
-- the reference, URL, state and title;
-- what your sessions did with it;
-- who was involved;
-- up to three excerpts, each saying where the words matched (`title`, `wrote`,
-  `key` or `event`), with the match in `[brackets]`.
+Each result gives the reference, URL, state and title; what your sessions did with it; who was
+involved; and up to three excerpts, each naming where the words matched (`title`, `wrote`, `key`
+or `event`) with the match in `[brackets]`. Results are ordered by when something last happened,
+not when Inkling last read it. Nothing matching prints nothing (`[]` with `--json`) and exits 0.
 
-If nothing matches, it prints nothing (`[]` with `--json`) and exits 0; an index that is still empty
-says so on stderr. With `--since`, `--mine` means what your sessions did in that window. `inkling
-status` shows how much the index holds, when it was last written, and why it can't be written if
-it can't.
+The CLI only narrows by time, person and words. Deciding what is relevant is up to whoever asks;
+the plugin's skill teaches Claude to search wide and judge for itself.
 
-The CLI only narrows by time, person and words. Deciding what is relevant is up
-to whoever asks; the plugin's skill teaches Claude to search wide and judge for
-itself.
-
-It never stores someone else's prose: no comment bodies, Slack message text or
-command output. The only text it keeps is titles and what a session wrote
-itself ([why](docs/watching.md#recall)). Writing needs the `post-tool` hook; the
-index starts empty.
+It never stores someone else's prose: no comment bodies, Slack message text or command output.
+The only text it keeps is titles and what a session wrote itself
+([why](docs/watching.md#recall)). The index starts empty and fills as the `post-tool` hook and
+readings run; `inkling status` shows how much it holds, when it was last written, and why it
+can't be written if it can't.
 
 ## Status and logs
 
 ```sh
-inkling status              # watches, the server, who's subscribed, credentials
+inkling status              # watches, the server, who's subscribed, credentials, recall
 inkling logs -f             # -n, -g (a substring, not a regex), --path
 ```
 
@@ -514,11 +510,12 @@ Everything lives in `$XDG_STATE_HOME/inkling/` (usually `~/.local/state/inkling/
 - `waits.json` coordinates `inkling wait` processes.
 - `state.json` caches your Slack identity and channel names.
 - `recall.db` is the [recall](#recall) index, written `0600` because it holds what your sessions
-  wrote. It is disposable: delete `recall.db*` to start over, forgetting the history and nothing
+  wrote. It is disposable: `rm recall.db*` starts it over, forgetting the history and nothing
   else.
-- `recall.db` and the resident server's lock and status file sit beside `watches.json`, so
-  `--watches` moves them with it; `--recall` moves the index on its own. `--waits` and `--state`
-  move their own files.
+
+`recall.db` and the resident server's lock and status file sit beside `watches.json`, so
+`--watches` moves them with it, and `--recall` moves the index on its own. `--waits` and `--state`
+move their own files.
 
 ## Design notes
 
