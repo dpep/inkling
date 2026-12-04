@@ -182,6 +182,10 @@ fn scan(line: &str, offset: usize, depth: usize, found: &mut Found) {
             Some(Frame::Double) => match c {
                 b'"' => pop = true,
                 b'\\' => i += 1,
+                b'$' if line[i..].starts_with("$((") => match arithmetic(line, i) {
+                    Some(end) => i = end,
+                    None => break,
+                },
                 b'$' if b.get(i + 1) == Some(&b'(') => {
                     i += 1;
                     push = Some(Frame::Code(Code::new(Some(b')'))));
@@ -220,7 +224,28 @@ fn scan(line: &str, offset: usize, depth: usize, found: &mut Found) {
                     continue;
                 }
                 b'<' | b'>' => code.end(line, i, offset, depth, found),
+                // `f()`: a function, whose body's first word is a command.
+                b'(' if code.word.is_some() && b.get(i + 1) == Some(&b')') => {
+                    code.end(line, i, offset, depth, found);
+                    code.expect = true;
+                    i += 1;
+                }
                 b'(' => push = Some(Frame::Code(Code::new(Some(b')')))),
+                b'$' if line[i..].starts_with("$((") => {
+                    code.begin(i, offset);
+                    match arithmetic(line, i) {
+                        Some(end) => i = end,
+                        None => break,
+                    }
+                }
+                // ANSI-C quoting, where `\'` doesn't close it.
+                b'$' if b.get(i + 1) == Some(&b'\'') => {
+                    code.begin(i, offset);
+                    match ansi_c(b, i + 2) {
+                        Some(close) => i = close,
+                        None => break,
+                    }
+                }
                 b')' | b'`' if code.closer == Some(c) => {
                     code.end(line, i, offset, depth, found);
                     code.separate(i, offset, found);
@@ -274,6 +299,24 @@ fn scan(line: &str, offset: usize, depth: usize, found: &mut Found) {
             code.separate(line.len(), offset, found);
         }
     }
+}
+
+/// Where the `))` closing the `$((` at `at` ends: arithmetic, whose `<<` is
+/// a shift and not a heredoc.
+fn arithmetic(line: &str, at: usize) -> Option<usize> {
+    line[at + 3..].find("))").map(|n| at + 3 + n + 1)
+}
+
+/// Where the `'` closing a `$'…'` string whose text starts at `from` is.
+fn ansi_c(b: &[u8], mut from: usize) -> Option<usize> {
+    while from < b.len() {
+        match b[from] {
+            b'\\' => from += 2,
+            b'\'' => return Some(from),
+            _ => from += 1,
+        }
+    }
+    None
 }
 
 /// The delimiter of the heredoc whose `<<` ends just before `at`, and where
@@ -429,6 +472,26 @@ pub(crate) fn words(command: &str) -> Option<Vec<Word>> {
                     }
                 }
             }
+            '$' if chars.get(i + 1) == Some(&'\'') => {
+                started = true;
+                i += 2;
+                while i < chars.len() && chars[i] != '\'' {
+                    match (chars[i], chars.get(i + 1)) {
+                        ('\\', Some('n')) => word.push('\n'),
+                        ('\\', Some('t')) => word.push('\t'),
+                        ('\\', Some(&next)) => word.push(next),
+                        (other, _) => {
+                            word.push(other);
+                            i += 1;
+                            continue;
+                        }
+                    }
+                    i += 2;
+                }
+                if i >= chars.len() {
+                    return None;
+                }
+            }
             '$' | '`' => {
                 started = true;
                 opaque = true;
@@ -528,6 +591,10 @@ mod tests {
             ("bash -c 'a; b' c", vec!["bash", "a", "b"]),
             ("a 'unclosed; b", vec!["a"]),
             ("a && \\\n b", vec!["a", "b"]),
+            ("a $'b\\'c' && d", vec!["a", "d"]),
+            ("a $((1<<2))\nb", vec!["a", "b"]),
+            ("a \"$((1<<2))\"\nb", vec!["a", "b"]),
+            ("f() { a; }; f", vec!["f()", "{", "a", "}", "f"]),
         ] {
             assert_eq!(words_run(line), expected, "{line}");
         }
@@ -572,6 +639,8 @@ mod tests {
             ("a 2>&1 b", Some(vec![lit("a")])),
             ("a >out b", Some(vec![lit("a")])),
             ("a \\\n  b", Some(vec![lit("a"), lit("b")])),
+            ("a $'b\\'c\\n'", Some(vec![lit("a"), lit("b'c\n")])),
+            ("a $'b", None),
             ("a 'b", None),
             ("a \"b", None),
         ] {
