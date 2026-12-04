@@ -33,7 +33,7 @@
   values), its exit code and how long it took, plus for `recall` how many words, hits and whether it
   was cut short. Hooks and the server log as before.
 - **Works behind a TLS-intercepting proxy.** GitHub requests trust the OS's certificate store
-  (and `SSL_CERT_FILE`), as `gh` does, instead of only ureq's built-in Mozilla roots.
+  (and `SSL_CERT_FILE` on Linux), as `gh` does, instead of only ureq's built-in Mozilla roots.
 
 ## 0.4.2 — 2026-11-20
 
