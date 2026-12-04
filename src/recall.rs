@@ -169,11 +169,13 @@ impl Recall {
                 drop(connection);
                 self.open().map(Some)
             }
-            v if v < MIGRATIONS.len() as i64 => Err(format!(
-                "the recall index {} is from an older version of Inkling ({v}) and can't be \
-                 written to upgrade it",
-                self.path.display()
-            )),
+            v if v < MIGRATIONS.len() as i64 => {
+                let path = self.path.display();
+                Err(format!(
+                    "the recall index {path} is from an older version of Inkling ({v}) and can't \
+                     be written to upgrade it; make it writable, or delete {path}* to start over"
+                ))
+            }
             _ => Ok(Some(connection)),
         }
     }
@@ -2248,6 +2250,21 @@ mod tests {
             .query_row("SELECT count(*) FROM log", [], |row| row.get(0))
             .unwrap();
         assert_eq!(rows, 1);
+    }
+
+    #[test]
+    fn a_read_only_first_version_file_says_how_to_upgrade_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_dir, recall) = scratch();
+        let mut v1 = Connection::open(recall.path()).unwrap();
+        migrate(&mut v1, &MIGRATIONS[..1]).unwrap();
+        drop(v1);
+        std::fs::set_permissions(recall.path(), std::fs::Permissions::from_mode(0o400)).unwrap();
+        let error = recall.search(&query(&[])).unwrap_err();
+        let path = recall.path().display().to_string();
+        assert!(error.contains("older version"), "{error}");
+        assert!(error.contains("make it writable"), "{error}");
+        assert!(error.contains(&format!("delete {path}*")), "{error}");
     }
 
     #[test]
