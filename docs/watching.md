@@ -1432,6 +1432,9 @@ number](#not-built-and-what-would-change-that).
   is left alone.
 - The same action on the same thing by the same session within an hour is one
   row, so a `gh pr view` loop doesn't fill the log.
+- A session's text is kept to its first 64 KiB. Indexing a pasted 8 MB log
+  holds the write lock for about a second, long enough to starve every other
+  writer.
 - `--mine` means a session did or wrote something on it. It does not mean
   watched it, because nearly everything is watched. With `--since` or
   `--until`, it means the session did it within that window: "what were we

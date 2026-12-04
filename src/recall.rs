@@ -64,6 +64,11 @@ CREATE VIRTUAL TABLE search USING fts5 (
 );
 ";
 
+/// The most of a session's text kept: more than any description needs, and
+/// short enough that a pasted log can't hold the write lock long enough to
+/// starve the other writers.
+const TEXT: usize = 64 * 1024;
+
 /// What a `log` row is.
 mod kind {
     /// A transition a reading found.
@@ -254,7 +259,13 @@ impl Recall {
                         action,
                         title,
                         text,
-                    } => (reference, action, title.as_deref(), Some(text), kind::SAID),
+                    } => (
+                        reference,
+                        action,
+                        title.as_deref(),
+                        Some(capped(text)),
+                        kind::SAID,
+                    ),
                 };
                 // A reading's title wins: it is what the thing is called now.
                 let untitled = title.filter(|_| !titled(tx, reference).unwrap_or(true));
@@ -449,6 +460,15 @@ fn newer(connection: &Connection, latest: i64) -> Result<i64, String> {
 
 fn too_new(version: i64) -> String {
     format!("recall.db was written by a newer version ({version}); leaving it alone")
+}
+
+/// At most `TEXT` bytes of `text`, cut on a character.
+fn capped(text: &str) -> &str {
+    let mut end = text.len().min(TEXT);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
 }
 
 /// A file only its owner can read or write.
@@ -1516,6 +1536,31 @@ mod tests {
             .query_row("SELECT count(*) FROM log", [], |row| row.get(0))
             .unwrap();
         assert_eq!(rows, 2, "the window runs from the last row logged");
+    }
+
+    #[test]
+    fn a_huge_body_is_kept_to_its_first_64_kib() {
+        let (_dir, recall) = scratch();
+        // Odd-length lead, so the cap falls inside a two-byte character.
+        let text = format!("a{}", "\u{e9}".repeat(40_000));
+        recall.notes(
+            Utc::now(),
+            "s",
+            &[Note::Said {
+                reference: pr(1),
+                action: "wrote".into(),
+                title: None,
+                text,
+            }],
+        );
+        let connection = Connection::open(recall.path()).unwrap();
+        let stored =
+            |sql: &str| -> i64 { connection.query_row(sql, [], |row| row.get(0)).unwrap() };
+        assert_eq!(stored("SELECT length(CAST(text AS BLOB)) FROM log"), 65_535);
+        assert_eq!(
+            stored("SELECT length(CAST(body AS BLOB)) FROM search WHERE log IS NOT NULL"),
+            65_535
+        );
     }
 
     #[test]
