@@ -332,7 +332,7 @@ impl Recall {
         let since = connection
             .query_row("SELECT min(first_seen) FROM items", [], |row| text(row, 0))
             .map_err(|e| self.unreadable(e))?;
-        let bytes = ["", "-wal"]
+        let bytes = ["", "-wal", "-shm"]
             .iter()
             .filter_map(|suffix| {
                 let mut path = self.path.clone().into_os_string();
@@ -344,7 +344,6 @@ impl Recall {
         Ok(Some(Summary {
             items: count("SELECT count(*) FROM items")?,
             written: count("SELECT count(*) FROM log WHERE kind = 'said'")?,
-            rows: count("SELECT count(*) FROM log")?,
             since,
             bytes,
         }))
@@ -556,13 +555,11 @@ fn slack_time(ts: &str) -> Option<DateTime<Utc>> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Summary {
     pub items: u64,
-    /// `log` rows of every kind.
-    pub rows: u64,
-    /// Of those, what sessions wrote.
+    /// `log` rows of what sessions wrote.
     pub written: u64,
     /// The first item's first sighting.
     pub since: Option<String>,
-    /// On disk, write-ahead log included.
+    /// On disk, write-ahead log and its index included.
     pub bytes: u64,
 }
 
@@ -708,7 +705,7 @@ fn search(connection: &Connection, query: &Query) -> rusqlite::Result<Vec<Hit>> 
             .unwrap_or(std::cmp::Ordering::Equal)
             .then_with(|| y.last_activity.cmp(&x.last_activity))
     });
-    hits.truncate(query.limit.max(1));
+    hits.truncate(query.limit);
 
     let mut out = Vec::with_capacity(hits.len());
     for (_, mut hit) in hits {
@@ -1259,7 +1256,7 @@ mod tests {
             }],
         );
         let summary = recall.summary().unwrap().unwrap();
-        assert_eq!((summary.items, summary.rows, summary.written), (1, 1, 1));
+        assert_eq!((summary.items, summary.written), (1, 1));
         assert!(summary.bytes > 0);
         assert!(summary.since.is_some());
     }
