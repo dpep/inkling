@@ -43,13 +43,18 @@ What was known when it was chosen:
 
 So the saving that mattered was the server sleeping, not GitHub's bill.
 
-**Revisit when** a week of real use gives numbers: `inkling status` puts
-upstream reads and transitions in one block, with reads per transition. If
-that ratio is in the hundreds, the floor or the share is too eager; slow it
-(a larger share, or a longer floor). If news on a quiet pull request arrives
-too late — the cost this rule chose — speed it, or make more things count as
-a touch. Jira watches outnumbering pull requests would argue for a slower
-ceiling there specifically, since each of those reads is a subprocess.
+**Measured, 2026-12-04: kept as is.** Thirteen days of logs (Nov 22 – Dec 4)
+held 2,776 upstream reads for 233 transitions, about 12 reads per transition.
+A tick took 970ms at p50 and 1.5s at p95. That is far from the hundreds that
+would argue for slowing reads. The caveat: most of those watches were pull
+requests that merged quickly, so the ratio says little yet about a watch that
+stays quiet for days.
+
+**Revisit when** news on a quiet pull request arrives too late (the cost this
+rule chose): speed it, or make more things count as a touch. Or when the
+ratio climbs into the hundreds on long-lived watches: slow it. Jira watches
+outnumbering pull requests would argue for a slower ceiling there
+specifically, since each of those reads is a subprocess.
 
 ## Keeping a claude session alive for the bridge
 
