@@ -1213,3 +1213,35 @@ gh pr edit https://github.com/o/r/pull/5 --title="Follow https://github.com/o/r/
 
 >>>>>
 touched github.com/o/r#5 <gh pr edit>
+=====
+#CRLF
+git push
+echo done
+>>>>>
+touched github.com/o/r#99 <git push>
+pushed o/r:main
+=====
+#CRLF
+gh pr view 7 -R o/r
+echo done
+-----
+
+>>>>>
+touched github.com/o/r#7 <gh pr view>
+=====
+#CRLF
+gh pr merge 7 -R o/r
+echo done
+-----
+
+>>>>>
+touched github.com/o/r#7 <gh pr merge>
+acted State #7 in Some("o/r")
+=====
+#CRLF
+cat <<EOF
+git push
+EOF
+echo done
+>>>>>
+nothing

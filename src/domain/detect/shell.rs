@@ -191,7 +191,7 @@ fn scan(line: &str, offset: usize, depth: usize, found: &mut Found) {
                 _ => {}
             },
             Some(Frame::Code(code)) => match c {
-                b' ' | b'\t' => code.end(line, i, offset, depth, found),
+                b' ' | b'\t' | b'\r' => code.end(line, i, offset, depth, found),
                 b'\n' => {
                     code.end(line, i, offset, depth, found);
                     code.separate(i, offset, found);
@@ -413,7 +413,7 @@ pub(crate) fn words(command: &str) -> Option<Vec<Word>> {
                 }
                 break;
             }
-            ' ' | '\t' => finish(&mut out, &mut word, &mut started, &mut opaque),
+            ' ' | '\t' | '\r' => finish(&mut out, &mut word, &mut started, &mut opaque),
             // A line continued: no character, and no word.
             '\\' if chars.get(i + 1) == Some(&'\n') => i += 1,
             '\\' => {
