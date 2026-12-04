@@ -578,7 +578,7 @@ fn run(cli: &Cli, counted: &mut Counted) -> Result<i32, String> {
             counted.truncated = Some(hits.len() > *limit);
             if hits.len() > *limit {
                 hits.truncate(*limit);
-                eprintln!("inkling: more than {limit} results; narrow the search or raise --limit");
+                eprintln!("inkling: {}", recall_cut(*limit));
             }
             if hits.is_empty() && !matches!(recall.summary(), Ok(Some(s)) if s.items > 0) {
                 match recall.uncreatable() {
@@ -2439,6 +2439,12 @@ fn serve_args(common: &Common) -> Vec<String> {
         }
     }
     args
+}
+
+/// What recall says when it stopped at `limit`.
+fn recall_cut(limit: usize) -> String {
+    let results = if limit == 1 { "result" } else { "results" };
+    format!("more than {limit} {results}; narrow the search or raise --limit")
 }
 
 /// The words to search for, a link turned into the key recall files it under.
@@ -4639,6 +4645,12 @@ mod tests {
         assert_eq!(lines[2], "    you opened, wrote · @sarah");
         assert_eq!(lines[3], "    > wrote: the web [services] client");
         assert!(lines.iter().all(|line| !line.starts_with("inkling:")));
+    }
+
+    #[test]
+    fn a_cut_short_recall_counts_in_words() {
+        assert!(super::recall_cut(1).starts_with("more than 1 result;"));
+        assert!(super::recall_cut(20).starts_with("more than 20 results;"));
     }
 
     #[test]
