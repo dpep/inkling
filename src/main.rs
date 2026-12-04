@@ -581,9 +581,12 @@ fn run(cli: &Cli, counted: &mut Counted) -> Result<i32, String> {
                 eprintln!("inkling: more than {limit} results; narrow the search or raise --limit");
             }
             if hits.is_empty() && !matches!(recall.summary(), Ok(Some(s)) if s.items > 0) {
-                eprintln!(
-                    "inkling: the recall index is empty; it fills as readings and the post-tool hook run"
-                );
+                match recall.uncreatable() {
+                    Some(error) => eprintln!("inkling: the recall index is empty: {error}"),
+                    None => eprintln!(
+                        "inkling: the recall index is empty; it fills as readings and the post-tool hook run"
+                    ),
+                }
             }
             counted.hits = Some(hits.len());
             recall_out(&hits, *json, *ndjson)?;
@@ -2468,7 +2471,10 @@ fn present(flag: &str, value: Option<&str>) -> Result<Option<String>, String> {
 fn recall_summary(recall: &inkling::recall::Recall, now: DateTime<Utc>) -> String {
     let at = tildify(recall.path());
     match recall.summary() {
-        Ok(None) => format!("empty ({at})"),
+        Ok(None) => match recall.uncreatable() {
+            Some(error) => format!("can't write: {error} ({at})"),
+            None => format!("empty ({at})"),
+        },
         Ok(Some(inkling::recall::Summary {
             unwritable: Some(error),
             ..
@@ -4633,6 +4639,22 @@ mod tests {
         assert_eq!(lines[2], "    you opened, wrote · @sarah");
         assert_eq!(lines[3], "    > wrote: the web [services] client");
         assert!(lines.iter().all(|line| !line.starts_with("inkling:")));
+    }
+
+    #[test]
+    fn status_says_when_recall_could_never_be_created() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir =
+            std::env::temp_dir().join(format!("inkling-recall-frozen-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let recall = inkling::recall::Recall::new(dir.join("recall.db"));
+        let mode = |m| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(m));
+        mode(0o500).unwrap();
+        let line = super::recall_summary(&recall, Utc::now());
+        mode(0o700).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(line.starts_with("can't write: "), "{line}");
+        assert!(line.contains("isn't writable"), "{line}");
     }
 
     #[test]

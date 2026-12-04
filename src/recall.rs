@@ -444,6 +444,38 @@ impl Recall {
         }
     }
 
+    /// Why a first write couldn't create the index, before there is one:
+    /// until then, "empty" would promise it fills.
+    pub fn uncreatable(&self) -> Option<String> {
+        if self.path.exists() {
+            return None;
+        }
+        // SQLite creates a dangling link's target.
+        let target = match std::fs::read_link(&self.path) {
+            Ok(target) => self.path.parent().unwrap_or(Path::new("")).join(target),
+            Err(_) => self.path.clone(),
+        };
+        // A missing directory is created first, so the one that counts is
+        // the nearest that exists.
+        let dir = target
+            .ancestors()
+            .skip(1)
+            .map(|d| {
+                if d.as_os_str().is_empty() {
+                    Path::new(".")
+                } else {
+                    d
+                }
+            })
+            .find(|d| d.is_dir())?;
+        (!can_create_in(dir)).then(|| {
+            format!(
+                "{} isn't writable, so the index can't be created",
+                dir.display()
+            )
+        })
+    }
+
     /// Whether the index exists, refusing something there that isn't a file:
     /// opening a FIFO would wait forever.
     fn existing(&self) -> Result<bool, String> {
@@ -844,6 +876,17 @@ impl Field {
 
 /// How many excerpts a hit carries.
 const EXCERPTS: usize = 3;
+
+/// Whether this process may create a file in `dir`, asked without making one.
+fn can_create_in(dir: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(dir) = std::ffi::CString::new(dir.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: `dir` is a NUL-terminated string that outlives the call, which
+    // only reads it.
+    unsafe { libc::access(dir.as_ptr(), libc::W_OK | libc::X_OK) == 0 }
+}
 
 /// How many people and actions a hit names before it stops.
 const NAMED: usize = 8;
@@ -2255,6 +2298,32 @@ mod tests {
         for error in [found.unwrap_err(), summary.unwrap_err()] {
             assert!(error.contains("isn't a regular file"), "{error}");
         }
+    }
+
+    #[test]
+    fn an_index_that_could_never_be_created_says_why() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, recall) = scratch();
+        let frozen = dir.path().join("frozen");
+        std::fs::create_dir(&frozen).unwrap();
+        let link = Recall::new(dir.path().join("link.db"));
+        std::os::unix::fs::symlink(frozen.join("recall.db"), link.path()).unwrap();
+        let inside = Recall::new(frozen.join("recall.db"));
+        let deeper = Recall::new(frozen.join("sub/recall.db"));
+        assert_eq!(recall.uncreatable(), None);
+        assert_eq!(link.uncreatable(), None);
+        let mode = |m| std::fs::set_permissions(&frozen, std::fs::Permissions::from_mode(m));
+        mode(0o500).unwrap();
+        let blocked = [&inside, &link, &deeper].map(Recall::uncreatable);
+        mode(0o700).unwrap();
+        for why in blocked {
+            let why = why.expect("can't be created");
+            assert!(
+                why.contains(&format!("{} isn't writable", frozen.display())),
+                "{why}"
+            );
+        }
+        assert_eq!(recall.uncreatable(), None, "a writable directory");
     }
 
     #[test]
