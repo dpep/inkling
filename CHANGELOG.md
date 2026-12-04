@@ -18,8 +18,8 @@
   argument. A bare number with no `--repo` still isn't. Needs the `post-tool` hook.
 - **A command quoted as another's argument watches nothing.** `python3 x.py 'gh pr comment <url>'`
   or `echo '{"command":"git push"}' | …` no longer registers a watch as if run. A command counts
-  only where the shell runs it: after `;`, `&&`, `|`, a newline or `$(`, outside quotes, or inside
-  `bash -c '…'`.
+  only where the shell runs it: after `;`, `&&`, `|`, a newline, `(`, `$(` or a backtick, outside
+  quotes, or inside `bash -c '…'`, and only as far as that command goes.
 - **A merge spelled across lines is still the session's own.** `gh pr merge <url> \` continued
   onto a second line, a `--body` with an escaped `\"` in it, a trailing `# it's done` comment, or
   the merge inside `(…)` or `bash -c '…'` is a receipt like any other, so the session isn't pushed

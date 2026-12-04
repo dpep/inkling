@@ -21,14 +21,6 @@ use std::ops::Range;
 /// How deep `bash -c "sh -c '…'"` is followed.
 const MAX_DEPTH: usize = 4;
 
-/// Byte offsets in `line` where a command word starts.
-pub(super) fn command_starts(line: &str) -> Vec<usize> {
-    commands(line)
-        .into_iter()
-        .map(|range| range.start)
-        .collect()
-}
-
 /// Where each command word in `line` starts, to where its simple command
 /// ends: a separator, a newline, a comment, the `)` or backtick closing it,
 /// or the end of the `-c` string it is in. In order of where they start.
@@ -475,6 +467,13 @@ fn closing(chars: &[char], open: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn command_starts(line: &str) -> Vec<usize> {
+        commands(line)
+            .into_iter()
+            .map(|range| range.start)
+            .collect()
+    }
 
     fn words_run(line: &str) -> Vec<&str> {
         command_starts(line)

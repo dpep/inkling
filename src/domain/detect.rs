@@ -283,27 +283,29 @@ pub fn touched(command: &str, output: &str, hosts: &[String]) -> Vec<(Reference,
         }
     };
 
-    let run: Vec<(&'static str, &'static str, usize)> = PULL_COMMANDS
+    let ran: Vec<(&'static str, &'static str, Vec<Word>)> = PULL_COMMANDS
         .iter()
         .filter_map(|verb| {
-            let at = run_at(command, verb)?;
-            Some((*verb, pull_label(verb, &command[at + verb.len()..])?, at))
+            let words = run(command, verb)?;
+            Some((*verb, pull_label(verb, &words)?, words))
         })
         .collect();
-    for (verb, why, at) in &run {
-        for reference in detect(arguments(&command[*at..], verb), hosts) {
+    for (verb, why, words) in &ran {
+        // `gh pr create`'s arguments name no pull request: the one it made
+        // is in its output.
+        if *verb == "gh pr create" {
+            continue;
+        }
+        for reference in detect(&arguments(words), hosts) {
             add(reference, why);
         }
-        if *verb != "gh pr create"
-            && let Some(words) = words(&command[*at + verb.len()..])
-            && let Some(reference) = numbered(words.iter().map(String::as_str), hosts)
-        {
+        if let Some(reference) = numbered(words, hosts) {
             add(reference, why);
         }
     }
     // The output is the whole line's, read for the first verb only: once
     // `gh pr view` has printed a body, every URL after it is prose.
-    match run.first() {
+    match ran.first() {
         Some(("gh pr create", _, _)) => {
             if let Some(reference) = created(command, output, hosts) {
                 add(reference, "gh pr create");
@@ -324,15 +326,13 @@ pub fn touched(command: &str, output: &str, hosts: &[String]) -> Vec<(Reference,
             add(reference, PUSH);
         }
     }
-    if let Some(at) = run_at(command, ISSUE_COMMAND) {
-        let arguments = &command[at + ISSUE_COMMAND.len()..];
-        let why = match words(arguments).as_deref() {
-            Some([comment, create, ..]) if comment == "comment" && create == "create" => {
-                ISSUE_COMMENT
-            }
+    if let Some(words) = run(command, ISSUE_COMMAND) {
+        let literal: Vec<&str> = words.iter().filter_map(Word::literal).collect();
+        let why = match literal.as_slice() {
+            ["comment", "create", ..] => ISSUE_COMMENT,
             _ => ISSUE_COMMAND,
         };
-        for word in arguments.split(|c: char| c.is_whitespace() || c == '=') {
+        for word in literal.iter().flat_map(|word| word.split('=')) {
             if let Some(reference) = parse_jira(word) {
                 add(reference, why);
             }
@@ -353,12 +353,10 @@ pub fn touched(command: &str, output: &str, hosts: &[String]) -> Vec<(Reference,
 /// argument once `--repo` is set aside counts, so no flag's value is read as
 /// the number. A `--repo` without a host means github.com, as gh reads it,
 /// when github.com is a configured host.
-pub(crate) fn numbered<'a>(
-    words: impl IntoIterator<Item = &'a str>,
-    hosts: &[String],
-) -> Option<Reference> {
+pub(crate) fn numbered(words: &[Word], hosts: &[String]) -> Option<Reference> {
     let (mut repo, mut first) = (None, None);
-    let mut words = words.into_iter();
+    // A word only the shell knows is no number.
+    let mut words = words.iter().map(|word| word.literal().unwrap_or("$"));
     while let Some(word) = words.next() {
         match word.split_once('=') {
             Some(("--repo", value)) => repo = repo.or(Some(value)),
@@ -378,15 +376,16 @@ pub(crate) fn numbered<'a>(
 }
 
 /// Why a pull request command is noticed: its verb, or for `gh pr review`
-/// the kind of review `rest`, its arguments, asks for.
-fn pull_label(verb: &'static str, rest: &str) -> Option<&'static str> {
+/// the kind of review its arguments, `words`, ask for.
+fn pull_label(verb: &'static str, words: &[Word]) -> Option<&'static str> {
     if verb != "gh pr review" {
         return Some(verb);
     }
-    let words = words(rest)?;
-    let mut kinds = REVIEWS
-        .iter()
-        .filter(|(flags, _)| words.iter().any(|word| flags.contains(&word.as_str())));
+    let mut kinds = REVIEWS.iter().filter(|(flags, _)| {
+        words
+            .iter()
+            .any(|word| word.literal().is_some_and(|word| flags.contains(&word)))
+    });
     let (_, why) = kinds.next()?;
     kinds.next().is_none().then_some(*why)
 }
@@ -403,9 +402,12 @@ fn created(command: &str, output: &str, hosts: &[String]) -> Option<Reference> {
     fresh.next().is_none().then_some(one)
 }
 
-/// The words after `verb` where the shell runs it as a command, to where that
-/// command ends; `None` where it doesn't, or its words can't be told apart.
-fn run(command: &str, verb: &str) -> Option<Vec<Word>> {
+/// The words after `verb` where the shell runs it as a command, rather than
+/// quoting it inside one, to where that command ends: in command position, as
+/// `shell` defines it. A hook payload or commit message that mentions `gh pr
+/// view <url>` is not a command about that pull request. `None` too where its
+/// words can't be told apart.
+pub(crate) fn run(command: &str, verb: &str) -> Option<Vec<Word>> {
     let verb: Vec<&str> = verb.split(' ').collect();
     shell::commands(command).into_iter().find_map(|range| {
         let mut words = shell::words(&command[range])?;
@@ -418,47 +420,21 @@ fn run(command: &str, verb: &str) -> Option<Vec<Word>> {
     })
 }
 
-/// Where `verb` is run as a command, rather than quoted inside one: in
-/// command position, as `shell` defines it. A hook payload or commit message
-/// that mentions `gh pr view <url>` is not a command about that pull request.
-pub(crate) fn run_at(command: &str, verb: &str) -> Option<usize> {
-    shell::command_starts(command).into_iter().find(|&at| {
-        command[at..].strip_prefix(verb).is_some_and(|rest| {
-            rest.chars()
-                .next()
-                .is_none_or(|c| !(c.is_alphanumeric() || c == '-' || c == '_'))
-        })
-    })
-}
-
-/// The part of `command` that names which pull request `verb` is about.
-///
-/// Prose is not a target: a description or comment that links other pull
-/// requests says nothing about which one this command touched. So only this
-/// shell segment counts, and only up to its first body or title; `gh pr
-/// create`'s arguments name no pull request at all — the one it made is in
-/// its output. Likewise `gh pr view`'s output is skipped by the caller, since
-/// it prints the body.
-fn arguments<'a>(command: &'a str, verb: &str) -> &'a str {
-    if verb == "gh pr create" {
-        return "";
-    }
-    let Some(start) = command.find(verb) else {
-        return "";
+/// What a pull request command's arguments, `words`, link, up to its first
+/// body or title. Prose is not a target: a description or comment that links
+/// other pull requests says nothing about which one this command touched.
+/// Likewise `gh pr view`'s output is skipped by the caller, since it prints
+/// the body.
+fn arguments(words: &[Word]) -> String {
+    let prose = |word: &str| {
+        matches!(word, "-b" | "-t") || word.starts_with("--body") || word.starts_with("--title")
     };
-    let segment = &command[start..];
-    let end = ["\n", "&&", "||", ";", "|"]
+    let named: Vec<&str> = words
         .iter()
-        .filter_map(|separator| segment.find(separator))
-        .min()
-        .unwrap_or(segment.len());
-    let segment = &segment[..end];
-    let prose = [" --body", " -b ", " --title", " -t "]
-        .iter()
-        .filter_map(|flag| segment.find(flag))
-        .min()
-        .unwrap_or(segment.len());
-    &segment[..prose]
+        .map(|word| word.literal().unwrap_or(""))
+        .take_while(|word| !prose(word))
+        .collect();
+    named.join(" ")
 }
 
 /// How a command named the pull request or issue it acted on.
@@ -670,48 +646,6 @@ fn pull_request(arg: &str, repo: Option<String>, hosts: &[String]) -> Named {
             repo,
         },
     }
-}
-
-/// The words of one shell segment, quotes removed, up to where it ends: a
-/// `;`, `|`, `&`, newline or redirection outside quotes. `None` for a quote
-/// never closed, whose words can't be told apart.
-fn words(segment: &str) -> Option<Vec<String>> {
-    let (mut words, mut word, mut quote) = (Vec::new(), String::new(), None);
-    let mut started = false;
-    for c in segment.chars() {
-        match (quote, c) {
-            (Some(q), c) if c == q => quote = None,
-            (Some(_), c) => word.push(c),
-            (None, '\'' | '"') => {
-                quote = Some(c);
-                started = true;
-            }
-            (None, ';' | '|' | '&' | '\n' | '<' | '>') => {
-                // `2>&1`: the digits were a file descriptor, not a word.
-                if matches!(c, '<' | '>') && word.chars().all(|c| c.is_ascii_digit()) {
-                    started = false;
-                }
-                break;
-            }
-            (None, c) if c.is_whitespace() => {
-                if started {
-                    words.push(std::mem::take(&mut word));
-                }
-                started = false;
-            }
-            (None, c) => {
-                word.push(c);
-                started = true;
-            }
-        }
-    }
-    if quote.is_some() {
-        return None;
-    }
-    if started {
-        words.push(word);
-    }
-    Some(words)
 }
 
 /// A branch a `git push` updated, and where it went.
@@ -1485,7 +1419,8 @@ mod touched_tests {
                 vec!["github.com/dpep/inkling#33"],
             ),
             (
-                "gh pr view --repo=dpep/inkling #33",
+                // Quoted: unquoted, `#33` is a comment gh never sees.
+                "gh pr view --repo=dpep/inkling '#33'",
                 vec!["github.com/dpep/inkling#33"],
             ),
             (

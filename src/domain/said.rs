@@ -9,8 +9,8 @@
 //! in a description must never start a watch (`detect::arguments` stops at
 //! the first body or title), and nothing here feeds back into that.
 
-use crate::domain::detect::shell::{Word, words};
-use crate::domain::detect::{self, run_at};
+use crate::domain::detect::shell::Word;
+use crate::domain::detect::{self, run};
 use crate::domain::model::Reference;
 
 /// A command that writes words, the flags that carry them, and how it names
@@ -67,10 +67,7 @@ pub struct Said {
 pub fn said(command: &str, created: Option<&Reference>, hosts: &[String]) -> Vec<Said> {
     let mut found = Vec::new();
     for write in &WRITES {
-        let Some(at) = run_at(command, write.verb) else {
-            continue;
-        };
-        let Some(words) = words(&command[at + write.verb.len()..]) else {
+        let Some(words) = run(command, write.verb) else {
             continue;
         };
         let title = value(&words, write.title);
@@ -134,11 +131,7 @@ fn named(
     detect::detect(&plain.join(" "), hosts)
         .into_iter()
         .next()
-        .or_else(|| {
-            // A word only the shell knows is no number.
-            let words = words.iter().map(|word| word.literal().unwrap_or("$"));
-            detect::numbered(words, hosts)
-        })
+        .or_else(|| detect::numbered(words, hosts))
 }
 
 /// The value of the first of `flags` given, as `--flag value` or
