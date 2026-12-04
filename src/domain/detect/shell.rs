@@ -5,8 +5,7 @@
 //! after `;`, `&`, `|`, a newline, `(`, `$(` or a backtick, or after an
 //! assignment or a reserved word like `then`. Also the string a shell runs
 //! with `-c`, which is a command line of its own. Never a heredoc's body or a
-//! comment. Commands run through a wrapper (`xargs`, `timeout`, `env`) don't
-//! count; they never did.
+//! comment. And the words of a simple command, read once for every caller.
 
 /// Reserved words after which the next word is still a command.
 const RESERVED: [&str; 10] = [
@@ -29,6 +28,35 @@ pub(super) fn commands(line: &str) -> Vec<Range<usize>> {
     scan(line, 0, 0, &mut found);
     found.sort_by_key(|range| range.start);
     found
+}
+
+/// A command's words past the wrappers that run the rest as it is: `command`,
+/// `exec`, `nohup`, `builtin`, `time`, `sudo`, `timeout <duration>` and `env
+/// [NAME=value…]`, each past its own `-` options.
+pub(crate) fn unwrapped(mut words: &[Word]) -> &[Word] {
+    while let Some((first, mut rest)) = words.split_first() {
+        let wrapper = first.literal().map(command_name);
+        let takes_duration = match wrapper {
+            Some("command" | "exec" | "nohup" | "builtin" | "time" | "sudo" | "env") => false,
+            Some("timeout") => true,
+            _ => break,
+        };
+        while let Some(word) = rest.first().and_then(Word::literal)
+            && (word.starts_with('-') || wrapper == Some("env") && is_assignment(word))
+        {
+            rest = &rest[1..];
+        }
+        if takes_duration {
+            rest = rest.get(1..).unwrap_or_default();
+        }
+        words = rest;
+    }
+    words
+}
+
+/// The name a command word runs, whatever directory it was named in.
+pub(crate) fn command_name(word: &str) -> &str {
+    word.rsplit('/').next().unwrap_or(word)
 }
 
 fn is_assignment(word: &str) -> bool {
@@ -548,6 +576,27 @@ mod tests {
             ("a \"b", None),
         ] {
             assert_eq!(words(segment), expected, "{segment}");
+        }
+    }
+
+    #[test]
+    fn a_wrapper_runs_the_command_after_it() {
+        for (line, expected) in [
+            ("nohup time git push", "git"),
+            ("command -p git push", "git"),
+            ("timeout 2m git push", "git"),
+            ("timeout --foreground 60 git push", "git"),
+            ("/usr/bin/env -i A=1 B=2 git push", "git"),
+            ("sudo exec git push", "git"),
+            // Not a wrapper that runs its words as they are.
+            ("xargs git push", "xargs"),
+            // An option's value is read as the duration: no match, never a
+            // wrong one.
+            ("timeout -s KILL 60 git push", "60"),
+        ] {
+            let words = words(line).unwrap();
+            let first = unwrapped(&words).first().and_then(Word::literal);
+            assert_eq!(first, Some(expected), "{line}");
         }
     }
 

@@ -459,13 +459,17 @@ fn created(command: &str, output: &str, hosts: &[String]) -> Option<Reference> {
 pub(crate) fn run(command: &str, verb: &str) -> Option<Vec<Word>> {
     let verb: Vec<&str> = verb.split(' ').collect();
     shell::commands(command).into_iter().find_map(|range| {
-        let mut words = shell::words(&command[range])?;
+        let words = shell::words(&command[range])?;
+        let words = shell::unwrapped(&words);
         let named = words.len() >= verb.len()
-            && words
-                .iter()
-                .zip(&verb)
-                .all(|(word, v)| word.literal() == Some(v));
-        named.then(|| words.split_off(verb.len()))
+            && words.iter().zip(&verb).enumerate().all(|(i, (word, v))| {
+                let word = word.literal();
+                match i {
+                    0 => word.map(shell::command_name) == Some(v),
+                    _ => word == Some(v),
+                }
+            });
+        named.then(|| words[verb.len()..].to_vec())
     })
 }
 
@@ -737,18 +741,14 @@ fn runs_push(command: &str) -> bool {
     let Some(words) = shell::words(command) else {
         return false;
     };
-    let mut words = words.iter().map(Word::literal);
-    if words
-        .next()
-        .flatten()
-        .and_then(|git| git.rsplit('/').next())
-        != Some("git")
-    {
+    let mut words = shell::unwrapped(&words).iter().map(Word::literal);
+    if words.next().flatten().map(shell::command_name) != Some("git") {
         return false;
     }
     while let Some(word) = words.next() {
         match word {
-            Some("-C" | "-c") => {
+            // The global options whose value is the next word.
+            Some("-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace" | "--config-env") => {
                 words.next();
             }
             Some(option) if option.starts_with('-') => {}

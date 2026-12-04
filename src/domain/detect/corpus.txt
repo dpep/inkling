@@ -109,23 +109,23 @@ said github.com/o/r#7 title=None text="ok"
 =====
 command git push
 >>>>>
-# wrong: a transparent wrapper
-nothing
+touched github.com/o/r#99 <git push>
+pushed o/r:main
 =====
 exec git push
 >>>>>
-# wrong: a transparent wrapper
-nothing
+touched github.com/o/r#99 <git push>
+pushed o/r:main
 =====
 nohup git push
 >>>>>
-# wrong: a transparent wrapper
-nothing
+touched github.com/o/r#99 <git push>
+pushed o/r:main
 =====
 builtin git push
 >>>>>
-# wrong: a transparent wrapper
-nothing
+touched github.com/o/r#99 <git push>
+pushed o/r:main
 =====
 time git push
 >>>>>
@@ -134,23 +134,23 @@ pushed o/r:main
 =====
 timeout 60 git push
 >>>>>
-# wrong: a transparent wrapper
-nothing
+touched github.com/o/r#99 <git push>
+pushed o/r:main
 =====
 timeout 2m git push
 >>>>>
-# wrong: a transparent wrapper
-nothing
+touched github.com/o/r#99 <git push>
+pushed o/r:main
 =====
 env GIT_TRACE=1 git push
 >>>>>
-# wrong: a transparent wrapper
-nothing
+touched github.com/o/r#99 <git push>
+pushed o/r:main
 =====
 env git push
 >>>>>
-# wrong: a transparent wrapper
-nothing
+touched github.com/o/r#99 <git push>
+pushed o/r:main
 =====
 \git push
 >>>>>
@@ -159,8 +159,8 @@ pushed o/r:main
 =====
 sudo git push
 >>>>>
-# gap: sudo
-nothing
+touched github.com/o/r#99 <git push>
+pushed o/r:main
 =====
 git -C dir push
 >>>>>
@@ -174,13 +174,13 @@ pushed o/r:main
 =====
 git --work-tree x push
 >>>>>
-# wrong: a git global option's value read as the subcommand
-nothing
+touched github.com/o/r#99 <git push>
+pushed o/r:main
 =====
 git --git-dir x push
 >>>>>
-# wrong: a git global option's value read as the subcommand
-nothing
+touched github.com/o/r#99 <git push>
+pushed o/r:main
 =====
 git --git-dir=x push
 >>>>>
@@ -196,15 +196,14 @@ command gh pr view https://github.com/o/r/pull/7
 -----
 
 >>>>>
-# wrong: a transparent wrapper
-nothing
+touched github.com/o/r#7 <gh pr view>
 =====
 timeout 30 gh pr merge https://github.com/o/r/pull/7
 -----
 
 >>>>>
-# wrong: a transparent wrapper
-nothing
+touched github.com/o/r#7 <gh pr merge>
+acted State github.com/o/r#7
 =====
 gh pr create --fill && gh pr view
 -----
@@ -424,8 +423,8 @@ pushed o/r:main
 =====
 git --work-tree /x push
 >>>>>
-# wrong: a git global option's value read as the subcommand
-nothing
+touched github.com/o/r#99 <git push>
+pushed o/r:main
 =====
 git -c http.extraHeader=x push
 >>>>>
@@ -566,8 +565,7 @@ touched github.com/o/r#7 <gh pr view>
 =====
 command gh pr view https://github.com/o/r/pull/7
 >>>>>
-# wrong: a transparent wrapper
-nothing
+touched github.com/o/r#7 <gh pr view>
 =====
 \gh pr view https://github.com/o/r/pull/7
 >>>>>
@@ -575,13 +573,11 @@ touched github.com/o/r#7 <gh pr view>
 =====
 /opt/homebrew/bin/gh pr view https://github.com/o/r/pull/7
 >>>>>
-# gap: gh by path
-nothing
+touched github.com/o/r#7 <gh pr view>
 =====
 sudo gh pr view https://github.com/o/r/pull/7
 >>>>>
-# gap: sudo
-nothing
+touched github.com/o/r#7 <gh pr view>
 =====
 if gh pr checks https://github.com/o/r/pull/7; then gh pr merge https://github.com/o/r/pull/7 --squash; fi
 >>>>>

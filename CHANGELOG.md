@@ -24,6 +24,9 @@
   onto a second line, a `--body` with an escaped `\"` in it, a trailing `# it's done` comment, or
   the merge inside `(…)` or `bash -c '…'` is a receipt like any other, so the session isn't pushed
   the merge it just ran. A pull request or `--repo` given as a variable is no receipt.
+- **A `gh` command behind a wrapper counts.** `timeout 60 gh pr merge <url>`, `command gh pr view
+  <url>`, `env GH_TOKEN=… gh …` and `/opt/homebrew/bin/gh …` are watched and taken as receipts like
+  plain `gh`, as `git push` behind one already was.
 - **`inkling status` shows the recall index**: items, what sessions wrote, since when, size and
   when it was last written, or why it can't be written.
 - **Each command run by hand logs one `ran` line**: the command, which flags were given (names, never

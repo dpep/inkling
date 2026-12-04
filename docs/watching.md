@@ -855,7 +855,16 @@ The string a shell runs with `-c` is a command line of its own. A heredoc's
 body and a comment are not. So `python3 mk.py 'gh pr comment <url>'` and
 `echo '{"command":"git push"}' | …` watch nothing, and `bash -c 'gh pr view
 <url>'` does. `detect::shell` is that much of the grammar and no more.
-Commands behind a wrapper (`xargs`, `timeout`, `env`) don't count.
+A command is read only as far as it goes — to the next separator, the `)`,
+backtick or `-c` quote that closes it, or a comment — with one lexer for
+every reader, so what the hook watches, what it takes as a receipt and what
+recall keeps agree on its words. A wrapper that runs the rest as it is
+(`command`, `exec`, `nohup`, `builtin`, `time`, `sudo`, `timeout <duration>`,
+`env NAME=value`) is passed over, past its `-` options; one whose option takes
+a value (`timeout -s KILL 60`, `sudo -u bob`) is read as no match, never a
+wrong one. `xargs` and the like, which build a command of their own, don't
+count. The command word is matched by its file name: `/opt/homebrew/bin/gh`
+is `gh`.
 
 ### A push watches the pull requests it updated
 
