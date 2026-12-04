@@ -21,9 +21,12 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// The schema this build writes. A file stamped newer is left alone, as
-/// `watches.json` is (docs/watching.md, "An older build meets a newer store").
-const VERSION: i64 = 1;
+/// Each step takes the file from the version that is its index to the next,
+/// so `PRAGMA user_version` counts the steps a file has had. Append; never edit
+/// a step that has shipped. A file stamped newer than this build knows is left
+/// alone, as `watches.json` is (docs/watching.md, "An older build meets a newer
+/// store").
+const MIGRATIONS: &[&str] = &[SCHEMA];
 
 /// Long enough for the server and a hook to take turns; short enough that a
 /// hook stuck behind a writer gives up before anyone notices.
@@ -34,7 +37,7 @@ const BUSY: Duration = Duration::from_millis(250);
 const REPEAT: chrono::TimeDelta = chrono::TimeDelta::hours(1);
 
 const SCHEMA: &str = "
-CREATE TABLE IF NOT EXISTS items (
+CREATE TABLE items (
     key        TEXT PRIMARY KEY,
     kind       TEXT NOT NULL,
     url        TEXT,
@@ -43,7 +46,7 @@ CREATE TABLE IF NOT EXISTS items (
     first_seen TEXT NOT NULL,
     last_seen  TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS log (
+CREATE TABLE log (
     id      INTEGER PRIMARY KEY,
     key     TEXT NOT NULL,
     at      TEXT NOT NULL,
@@ -54,9 +57,9 @@ CREATE TABLE IF NOT EXISTS log (
     text    TEXT,
     source  TEXT UNIQUE
 );
-CREATE INDEX IF NOT EXISTS log_key ON log (key, at);
-CREATE INDEX IF NOT EXISTS log_at ON log (at);
-CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5 (
+CREATE INDEX log_key ON log (key, at);
+CREATE INDEX log_at ON log (at);
+CREATE VIRTUAL TABLE search USING fts5 (
     key UNINDEXED, log UNINDEXED, body, tokenize = 'trigram'
 );
 ";
@@ -120,31 +123,9 @@ impl Recall {
             }
             create_private(&self.path).map_err(|e| e.to_string())?;
         }
-        let connection = Connection::open(&self.path).map_err(|e| e.to_string())?;
+        let mut connection = Connection::open(&self.path).map_err(|e| e.to_string())?;
         connection.busy_timeout(BUSY).map_err(|e| e.to_string())?;
-        let version: i64 = connection
-            .query_row("PRAGMA user_version", [], |row| row.get(0))
-            .map_err(|e| e.to_string())?;
-        if version > VERSION {
-            return Err(format!(
-                "recall.db was written by a newer version ({version}); leaving it alone"
-            ));
-        }
-        if version < VERSION {
-            // Persistent once set, and it ignores the busy timeout: when two
-            // processes create the file together, whichever wins sets it.
-            let _ = connection.execute_batch("PRAGMA journal_mode = WAL");
-            // The schema in a transaction that waits its turn, re-checked
-            // inside it: the other process may have just written it.
-            connection
-                .execute_batch(&format!(
-                    "BEGIN IMMEDIATE; {SCHEMA} PRAGMA user_version = {VERSION}; COMMIT;"
-                ))
-                .map_err(|e| {
-                    let _ = connection.execute_batch("ROLLBACK");
-                    e.to_string()
-                })?;
-        }
+        migrate(&mut connection, MIGRATIONS)?;
         Ok(connection)
     }
 
@@ -347,6 +328,41 @@ impl Recall {
             return Ok(Vec::new());
         };
         search(&connection, query).map_err(|e| e.to_string())
+    }
+}
+
+/// Bring the file up to the end of `ladder`, or refuse one already past it.
+fn migrate(connection: &mut Connection, ladder: &[&str]) -> Result<(), String> {
+    let latest = ladder.len() as i64;
+    if newer(connection, latest)? == latest {
+        return Ok(());
+    }
+    // Persistent once set, and it ignores the busy timeout: when two
+    // processes create the file together, whichever wins sets it.
+    let _ = connection.execute_batch("PRAGMA journal_mode = WAL");
+    let tx = connection
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    // Read again under the lock: another process may have just migrated it.
+    let from = newer(&tx, latest)?;
+    for step in &ladder[from as usize..] {
+        tx.execute_batch(step).map_err(|e| e.to_string())?;
+    }
+    tx.pragma_update(None, "user_version", latest)
+        .map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())
+}
+
+/// The file's version, refused when it is past `latest`.
+fn newer(connection: &Connection, latest: i64) -> Result<i64, String> {
+    let version: i64 = connection
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(|e| e.to_string())?;
+    match version > latest {
+        true => Err(format!(
+            "recall.db was written by a newer version ({version}); leaving it alone"
+        )),
+        false => Ok(version),
     }
 }
 
@@ -1446,6 +1462,34 @@ mod tests {
             })
             .unwrap();
         assert_eq!(hits.len(), 1);
+    }
+
+    #[test]
+    fn an_older_file_climbs_the_ladder_and_keeps_its_rows() {
+        let (_dir, recall) = scratch();
+        recall.readings(Utc::now(), &[(pr(1), sighting("One", State::Open))], &[]);
+        let ladder = [SCHEMA, "ALTER TABLE log ADD COLUMN extra TEXT"];
+        let mut connection = Connection::open(recall.path()).unwrap();
+        migrate(&mut connection, &ladder).unwrap();
+        let version: i64 = connection
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 2);
+        connection
+            .execute(
+                "INSERT INTO log (key, at, kind, extra) VALUES ('k', 't', 'did', 'x')",
+                [],
+            )
+            .unwrap();
+        let items: i64 = connection
+            .query_row("SELECT count(*) FROM items", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(items, 1);
+        // Run again, and by a build that stops short: nothing to do, and no
+        // step runs twice.
+        migrate(&mut connection, &ladder).unwrap();
+        let error = migrate(&mut connection, &ladder[..1]).unwrap_err();
+        assert!(error.contains("newer version"), "{error}");
     }
 
     #[test]
