@@ -144,12 +144,25 @@ impl Recall {
             }
             other => other,
         }
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| self.unreadable(e))?;
         match version {
             0 => Ok(None),
-            v if v > MIGRATIONS.len() as i64 => Err(too_new(v)),
+            v if v > MIGRATIONS.len() as i64 => Err(format!(
+                "the recall index {} was written by a newer version of Inkling ({v}); leaving it alone",
+                self.path.display()
+            )),
             _ => Ok(Some(connection)),
         }
+    }
+
+    /// A read that failed, named with the way out: nothing here is anybody's
+    /// only copy.
+    fn unreadable(&self, error: rusqlite::Error) -> String {
+        let path = self.path.display();
+        format!(
+            "can't read the recall index {path}: {error}; it holds only what Inkling has seen — \
+             delete {path}* to start over"
+        )
     }
 
     /// What one poll read: every reference's title and standing, baselines
@@ -314,11 +327,11 @@ impl Recall {
             connection
                 .query_row(sql, [], |row| row.get::<_, i64>(0))
                 .map(|n| n as u64)
-                .map_err(|e| e.to_string())
+                .map_err(|e| self.unreadable(e))
         };
-        let since: Option<String> = connection
-            .query_row("SELECT min(first_seen) FROM items", [], |row| row.get(0))
-            .map_err(|e| e.to_string())?;
+        let since = connection
+            .query_row("SELECT min(first_seen) FROM items", [], |row| text(row, 0))
+            .map_err(|e| self.unreadable(e))?;
         let bytes = ["", "-wal"]
             .iter()
             .filter_map(|suffix| {
@@ -342,7 +355,7 @@ impl Recall {
         let Some(connection) = self.open_read()? else {
             return Ok(Vec::new());
         };
-        search(&connection, query).map_err(|e| e.to_string())
+        search(&connection, query).map_err(|e| self.unreadable(e))
     }
 }
 
@@ -660,14 +673,15 @@ fn search(connection: &Connection, query: &Query) -> rusqlite::Result<Vec<Hit>> 
 
     let mut statement = connection.prepare(&sql)?;
     let rows = statement.query_map(rusqlite::params_from_iter(args), |row| {
+        let field = |i| text(row, i).map(Option::unwrap_or_default);
         Ok(Hit {
-            reference: row.get(0)?,
-            source: row.get(1)?,
-            url: row.get(2)?,
-            title: row.get(3)?,
-            state: row.get(4)?,
-            first_seen: row.get(5)?,
-            last_activity: row.get(6)?,
+            reference: field(0)?,
+            source: field(1)?,
+            url: text(row, 2)?,
+            title: field(3)?,
+            state: field(4)?,
+            first_seen: field(5)?,
+            last_activity: field(6)?,
             people: Vec::new(),
             did: Vec::new(),
             sessions: Vec::new(),
@@ -735,8 +749,24 @@ fn like(text: &str) -> String {
 
 fn column(connection: &Connection, sql: &str, key: &str) -> rusqlite::Result<Vec<String>> {
     let mut statement = connection.prepare_cached(sql)?;
-    let rows = statement.query_map(params![key, NAMED as i64], |row| row.get(0))?;
+    let rows = statement.query_map(params![key, NAMED as i64], |row| {
+        text(row, 0).map(Option::unwrap_or_default)
+    })?;
     rows.collect()
+}
+
+/// A column as text, bytes that aren't UTF-8 replaced rather than failing
+/// the whole query over one damaged row.
+fn text(row: &rusqlite::Row, i: usize) -> rusqlite::Result<Option<String>> {
+    use rusqlite::types::ValueRef;
+    Ok(match row.get_ref(i)? {
+        ValueRef::Null => None,
+        ValueRef::Text(bytes) | ValueRef::Blob(bytes) => {
+            Some(String::from_utf8_lossy(bytes).into_owned())
+        }
+        ValueRef::Integer(n) => Some(n.to_string()),
+        ValueRef::Real(n) => Some(n.to_string()),
+    })
 }
 
 /// For each item the words matched: its best rank and up to `EXCERPTS`
@@ -770,10 +800,14 @@ fn matching(
         let mut statement = connection
             .prepare("SELECT key, rank, body FROM search WHERE search MATCH ?1 ORDER BY rank")?;
         let rows = statement.query_map([expression], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)?, row.get(2)?))
+            Ok((
+                text(row, 0)?.unwrap_or_default(),
+                row.get::<_, f64>(1)?,
+                text(row, 2)?.unwrap_or_default(),
+            ))
         })?;
         for row in rows {
-            let (key, rank, body): (String, f64, String) = row?;
+            let (key, rank, body) = row?;
             // `snippet` counts trigrams, not words, so its excerpts are a
             // dozen characters: cut them here instead, around the first word
             // that is there.
@@ -789,7 +823,10 @@ fn matching(
         let mut statement =
             connection.prepare("SELECT key, body FROM search WHERE body LIKE ?1 ESCAPE '\\'")?;
         let rows = statement.query_map([format!("%{}%", like(word))], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            Ok((
+                text(row, 0)?.unwrap_or_default(),
+                text(row, 1)?.unwrap_or_default(),
+            ))
         })?;
         for row in rows {
             let (key, body) = row?;
@@ -1557,6 +1594,51 @@ mod tests {
         let found = recall.search(&query(&["frozen"]));
         mode(0o700).unwrap();
         assert_eq!(found.unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_damaged_index_says_what_it_is_and_how_to_start_over() {
+        let (_dir, recall) = scratch();
+        std::fs::write(
+            recall.path(),
+            b"not sqlite at all, but long enough to have a header",
+        )
+        .unwrap();
+        for error in [
+            recall.search(&query(&[])).unwrap_err(),
+            recall.summary().unwrap_err(),
+        ] {
+            let path = recall.path().display().to_string();
+            assert!(error.starts_with("can't read the recall index"), "{error}");
+            assert!(error.contains("not a database"), "{error}");
+            assert!(error.contains(&format!("delete {path}*")), "{error}");
+        }
+    }
+
+    #[test]
+    fn one_row_that_isnt_text_doesnt_fail_every_search() {
+        let (_dir, recall) = scratch();
+        recall.readings(
+            Utc::now(),
+            &[
+                (pr(1), sighting("Fine", State::Open)),
+                (pr(2), sighting("Fine too", State::Open)),
+            ],
+            &[],
+        );
+        let connection = Connection::open(recall.path()).unwrap();
+        connection
+            .execute_batch(
+                "UPDATE items SET title = CAST(x'46696e65ff' AS TEXT) WHERE key LIKE '%#1';
+                 UPDATE search SET body = CAST(x'46696e65ff' AS TEXT) WHERE key LIKE '%#1';",
+            )
+            .unwrap();
+        let hits = recall.search(&query(&["fine"])).unwrap();
+        assert_eq!(hits.len(), 2);
+        assert!(
+            hits.iter().any(|hit| hit.title == "Fine\u{fffd}"),
+            "{hits:?}"
+        );
     }
 
     #[test]

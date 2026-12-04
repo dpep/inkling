@@ -2396,7 +2396,8 @@ fn recall_summary(recall: &inkling::recall::Recall) -> String {
                 summary.bytes.div_ceil(1024)
             )
         }
-        Err(error) => format!("unreadable: {error} ({at})"),
+        // Names the path itself.
+        Err(error) => error,
     }
 }
 
