@@ -2,43 +2,54 @@
 
 ## Unreleased
 
-- **`inkling recall`** searches a local index of everything Inkling has seen. That covers each
-  reading's title and state, who commented, posted or merged and when, and every transition. It also covers what
-  this machine's sessions did (opened, pushed, viewed, merged, commented, approved, requested
-  changes, reviewed, posted) and wrote: a pull request's title and body, including the `--body "$(cat <<'EOF' …)"` form, plus comments, reviews and Slack
-  posts. Search by words or a link, filter with `--since`, `--until`, `--who`, `--source`, `--mine`
-  and `--session`, cap with `--limit`; add `--json` or `--ndjson` for scripts. No new upstream reads, and no one else's prose is stored.
-  The index is `recall.db` beside `watches.json`, so it moves with `--watches`, or on its own with
-  `--recall`. It starts empty and fills
-  as readings and the `post-tool` hook run.
-- **A pull request a session reviews is watched**: `gh pr review --approve|--request-changes|--comment`
-  with the pull request's URL, as `gh pr comment` already was. Needs the `post-tool` hook.
-- **A pull request named by number and `--repo` is watched**: `gh pr view 33 --repo you/repo`,
-  `gh pr comment -R github.com/you/repo 33 …`, as a URL always was, when the number is the first
-  argument. A bare number with no `--repo` still isn't. Needs the `post-tool` hook.
-- **A command quoted as another's argument watches nothing.** `python3 x.py 'gh pr comment <url>'`
-  or `echo '{"command":"git push"}' | …` no longer registers a watch as if run. A command counts
-  only where the shell runs it: after `;`, `&&`, `|`, a newline, `(`, `$(` or a backtick, outside
-  quotes, or inside `bash -c '…'`, and only as far as that command goes.
-- **A merge spelled across lines is still the session's own.** `gh pr merge <url> \` continued
-  onto a second line, a `--body` with an escaped `\"` in it, a trailing `# it's done` comment, or
-  the merge inside `(…)` or `bash -c '…'` is a receipt like any other, so the session isn't pushed
-  the merge it just ran. A pull request or `--repo` given as a variable is no receipt.
-- **A `gh` command behind a wrapper counts.** `timeout 60 gh pr merge <url>`, `command gh pr view
-  <url>`, `env GH_TOKEN=… gh …` and `/opt/homebrew/bin/gh …` are watched and taken as receipts like
-  plain `gh`, as `git push` behind one already was.
-- **`inkling status` shows the recall index**: items, what sessions wrote, since when, size and
-  when it was last written, or why it can't be written.
-- **Every command that runs logs one `ran` line**: the command, which flags were given (names, never
-  values), its exit code and how long it took, plus for `recall` how many words, hits and whether it
-  was cut short. A usage error stops before the command runs and logs none. Hooks and the server log
-  as before.
-- **Works behind a TLS-intercepting proxy.** GitHub requests trust the OS's certificate store
-  (and `SSL_CERT_FILE` on Linux), as `gh` does, instead of only ureq's built-in Mozilla roots.
-- **A link in a merge's subject starts no watch.** `gh pr merge 5 --subject "Revert <url>"` watches
-  #5, not the pull request it reverts, as a link in a `--body` or `--title` already didn't. A pull
-  request named after a body (`gh pr comment --body "…" <url>`) is watched.
-- **`git push --dry-run` (`-n`) is no push**: it watches nothing and stirs no watch.
+**Upgrading.** Nothing to do: `watches.json` is unchanged, and `recall.db` is created on its first
+write. Update the Claude Code plugin to get the skill's recall section.
+
+### New
+
+- **`inkling recall` looks back over what Inkling has seen.** "What was that PR we worked on the
+  other day?" now has somewhere to look. It searches each title and state, every transition, who
+  commented, reviewed, posted or merged and when, and what this machine's sessions did and wrote:
+  pull request titles and bodies (including the `--body "$(cat <<'EOF' … EOF)"` form), comments,
+  reviews and Slack posts. Search by words or by a link; narrow with `--since`, `--until`, `--who`,
+  `--source`, `--mine` and `--session`; cap with `--limit`; add `--json` or `--ndjson` for a
+  script. Nothing extra is fetched, and no one else's prose is stored. The index starts empty and
+  fills as readings and the `post-tool` hook run, so what sessions did needs that hook.
+- **The recall index is `recall.db`**, beside `watches.json`: it moves with `--watches`, or on its
+  own with `--recall`. It is disposable: `rm recall.db*` starts it over. `inkling status` shows
+  how much it holds, since when, when it was last written, and why it can't be written if it
+  can't.
+- **The inkling skill teaches agents to use recall**: search wide, judge relevance themselves,
+  and answer with references and URLs.
+
+### Changed
+
+These need the `post-tool` hook.
+
+- **More of what a session touches is watched.**
+  - A pull request named by number and repository: `gh pr view 33 --repo you/repo`,
+    `gh pr comment -R github.com/you/repo 33 …`, when the number is the first argument. A bare
+    number still isn't, since which repository gh means depends on the checkout.
+  - A pull request the session reviews: `gh pr review --approve|--request-changes|--comment`.
+  - A `gh` command behind a wrapper: `timeout 60 gh …`, `command gh …`, `env GH_TOKEN=… gh …`,
+    `/opt/homebrew/bin/gh …`, as `git push` behind one already was.
+  - A pull request named after a body: `gh pr comment --body "…" <url>`.
+- **Less of what it didn't touch is.**
+  - Only a command the shell runs counts: on its own, after `;`, `&&`, `|`, a newline, `(`, `$(` or
+    a backtick, or inside `bash -c '…'`. One quoted as another program's argument
+    (`python3 x.py 'gh pr comment <url>'`) watches nothing.
+  - A link in a `--body`, `--title` or `--subject` starts no watch:
+    `gh pr merge 5 --subject "Revert <url>"` watches #5 only.
+  - `git push --dry-run` (`-n`) pushed nothing, so it watches nothing and stirs no watch.
+- **A merge is the session's own however it is spelled**, so the session isn't pushed the merge it
+  just ran: continued across lines with `\`, with an escaped `\"` in its `--body`, followed by a
+  `# comment`, inside `(…)` or `bash -c '…'`, or behind a wrapper. A pull request or `--repo` given
+  as a shell variable is no receipt.
+- **Works behind a TLS-intercepting proxy.** GitHub requests trust the OS's certificate store (and
+  `SSL_CERT_FILE` on Linux), as `gh` does.
+- **Every command run by hand logs one `ran` line**: the command, which flags were given (names,
+  never values), its exit code and how long it took. A usage error stops before the command runs
+  and logs none.
 
 ## 0.4.2 — 2026-11-20
 
