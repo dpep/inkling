@@ -1798,14 +1798,16 @@ fn news(due: &[inkling::domain::watch::Event]) -> Option<String> {
 /// process alive, like every other hook path.
 const PUSH_LOOKUP_BUDGET: std::time::Duration = std::time::Duration::from_secs(10);
 
-type Noticed = (
-    Vec<(
+/// What a tool call was about, as `noticed` found it.
+#[derive(Default)]
+struct Noticed {
+    touched: Vec<(
         inkling::domain::model::Reference,
         inkling::domain::detect::Why,
     )>,
-    Vec<inkling::domain::detect::Pushed>,
-    Vec<inkling::domain::watch::Receipt>,
-);
+    pushed: Vec<inkling::domain::detect::Pushed>,
+    receipts: Vec<inkling::domain::watch::Receipt>,
+}
 
 /// What a tool call was about: from Bash, a pull request named by URL, an
 /// issue named to `acli`, a branch `git push` updated, or a message
@@ -1823,22 +1825,25 @@ fn noticed(input: &HookInput, config: &Config) -> Noticed {
         let tools = slack_claude::ToolNames::new(config.slack.mcp.as_ref());
         if input.tool_name == tools.react {
             let reacted = slack::reacted_via_tool(&input.tool_input);
-            return (Vec::new(), Vec::new(), reacted.into_iter().collect());
+            return Noticed {
+                receipts: reacted.into_iter().collect(),
+                ..Noticed::default()
+            };
         }
         let posted = match input.tool_name == tools.send {
             true => slack::posted_via_tool(&input.tool_input, &input.tool_response),
             false => None,
         };
         let receipts = posted.iter().filter_map(slack::receipt).collect();
-        return (
-            posted.map(|r| (r, Why::SlackSend)).into_iter().collect(),
-            Vec::new(),
+        return Noticed {
+            touched: posted.map(|r| (r, Why::SlackSend)).into_iter().collect(),
+            pushed: Vec::new(),
             receipts,
-        );
+        };
     }
     let command = field(&input.tool_input, "command");
     if !detect::worth_reading(command) && !command.contains(slack::POST_METHOD) {
-        return (Vec::new(), Vec::new(), Vec::new());
+        return Noticed::default();
     }
     let stdout = field(&input.tool_response, "stdout");
     let output = format!("{stdout}\n{}", field(&input.tool_response, "stderr"));
@@ -1850,7 +1855,11 @@ fn noticed(input: &HookInput, config: &Config) -> Noticed {
     }));
     touched.extend(posted.map(|r| (r, Why::ChatPost)));
     let pushed = detect::pushed(command, &output, &config.github.hosts);
-    (touched, pushed, receipts)
+    Noticed {
+        touched,
+        pushed,
+        receipts,
+    }
 }
 
 /// What recall keeps of a tool call: what the session did with each thing it
@@ -1974,7 +1983,11 @@ const CURRENT_BRANCH_BUDGET: std::time::Duration = std::time::Duration::from_sec
 /// request for, is looked up.
 fn post_tool(input: &HookInput, config: &Config, common: &Common) -> Result<(), String> {
     use inkling::domain::detect;
-    let (touched, pushed, receipts) = noticed(input, config);
+    let Noticed {
+        touched,
+        pushed,
+        receipts,
+    } = noticed(input, config);
     let recall = recall_store(common);
     let notes = captured(input, config, &touched, &receipts);
     if touched.is_empty() && pushed.is_empty() && receipts.is_empty() {
@@ -4000,7 +4013,11 @@ mod tests {
             "tool_input": {"channel_id": "C0123ABCD", "message": "ready for review?"},
             "tool_response": [{"type": "text", "text": "Message sent: https://acme.slack.com/archives/C0123ABCD/p1786596050245879"}]
         }));
-        let (touched, pushed, receipts) = noticed(&input, &Config::default());
+        let super::Noticed {
+            touched,
+            pushed,
+            receipts,
+        } = noticed(&input, &Config::default());
         assert_eq!(
             touched,
             [(
@@ -4027,7 +4044,9 @@ mod tests {
             "tool_input": {"channel_id": "C0123ABCD", "message_ts": "1786596050.245879", "emoji": ":Eyes:"},
             "tool_response": [{"type": "text", "text": "ok"}]
         }));
-        let (touched, _, receipts) = noticed(&input, &Config::default());
+        let super::Noticed {
+            touched, receipts, ..
+        } = noticed(&input, &Config::default());
         assert!(touched.is_empty());
         assert_eq!(
             receipts,
@@ -4058,7 +4077,9 @@ mod tests {
             "tool_input": {"command": "gh pr merge --squash --delete-branch"},
             "tool_response": {"stdout": "", "stderr": ""}
         }));
-        let (touched, _, receipts) = noticed(&input, &Config::default());
+        let super::Noticed {
+            touched, receipts, ..
+        } = noticed(&input, &Config::default());
         assert!(touched.is_empty());
         assert_eq!(
             receipts,
@@ -4081,7 +4102,7 @@ mod tests {
             "tool_input": {"channel_id": "C0123ABCD", "message": "hi"},
             "tool_response": "https://acme.slack.com/archives/C0123ABCD/p1786596050245879"
         }));
-        assert!(noticed(&input, &Config::default()).0.is_empty());
+        assert!(noticed(&input, &Config::default()).touched.is_empty());
     }
 
     #[test]
@@ -4093,7 +4114,7 @@ mod tests {
             "tool_response": {"stdout": r#"{"ok":true,"channel":"C0123ABCD","ts":"1786596050.245879"}"#, "stderr": ""}
         }));
         assert_eq!(
-            noticed(&input, &Config::default()).0,
+            noticed(&input, &Config::default()).touched,
             [(
                 slack_message("C0123ABCD", "1786596050.245879"),
                 inkling::domain::detect::Why::ChatPost
@@ -4343,7 +4364,9 @@ mod tests {
     fn captured_from(json: serde_json::Value) -> Vec<inkling::recall::Note> {
         let input = tool_call(json);
         let config = Config::default();
-        let (touched, _, receipts) = noticed(&input, &config);
+        let super::Noticed {
+            touched, receipts, ..
+        } = noticed(&input, &config);
         captured(&input, &config, &touched, &receipts)
     }
 
