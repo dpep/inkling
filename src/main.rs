@@ -1799,7 +1799,10 @@ fn news(due: &[inkling::domain::watch::Event]) -> Option<String> {
 const PUSH_LOOKUP_BUDGET: std::time::Duration = std::time::Duration::from_secs(10);
 
 type Noticed = (
-    Vec<(inkling::domain::model::Reference, &'static str)>,
+    Vec<(
+        inkling::domain::model::Reference,
+        inkling::domain::detect::Why,
+    )>,
     Vec<inkling::domain::detect::Pushed>,
     Vec<inkling::domain::watch::Receipt>,
 );
@@ -1814,7 +1817,8 @@ type Noticed = (
 /// Cheapest checks first, and in this order: this runs after every tool call,
 /// and the overwhelming majority of them have nothing to do with any of it.
 fn noticed(input: &HookInput, config: &Config) -> Noticed {
-    use inkling::domain::{detect, slack};
+    use inkling::domain::detect::{self, Why};
+    use inkling::domain::slack;
     if input.tool_name != "Bash" {
         let tools = slack_claude::ToolNames::new(config.slack.mcp.as_ref());
         if input.tool_name == tools.react {
@@ -1827,7 +1831,7 @@ fn noticed(input: &HookInput, config: &Config) -> Noticed {
         };
         let receipts = posted.iter().filter_map(slack::receipt).collect();
         return (
-            posted.map(|r| (r, "slack send")).into_iter().collect(),
+            posted.map(|r| (r, Why::SlackSend)).into_iter().collect(),
             Vec::new(),
             receipts,
         );
@@ -1844,7 +1848,7 @@ fn noticed(input: &HookInput, config: &Config) -> Noticed {
     receipts.extend(detect::acted(command, &config.github.hosts, || {
         current_branch(&input.cwd)
     }));
-    touched.extend(posted.map(|r| (r, slack::POST_METHOD)));
+    touched.extend(posted.map(|r| (r, Why::ChatPost)));
     let pushed = detect::pushed(command, &output, &config.github.hosts);
     (touched, pushed, receipts)
 }
@@ -1860,10 +1864,13 @@ fn noticed(input: &HookInput, config: &Config) -> Noticed {
 fn captured(
     input: &HookInput,
     config: &Config,
-    touched: &[(inkling::domain::model::Reference, &'static str)],
+    touched: &[(
+        inkling::domain::model::Reference,
+        inkling::domain::detect::Why,
+    )],
     receipts: &[inkling::domain::watch::Receipt],
 ) -> Vec<inkling::recall::Note> {
-    use inkling::domain::detect::Named;
+    use inkling::domain::detect::{Named, Why};
     use inkling::domain::model::Reference;
     use inkling::domain::watch::Receipt;
     use inkling::recall::Note;
@@ -1873,7 +1880,7 @@ fn captured(
     };
     let mut notes: Vec<Note> = touched
         .iter()
-        .filter_map(|(reference, why)| Some(did(reference, action(why)?)))
+        .map(|(reference, why)| did(reference, action(*why)))
         .collect();
     for receipt in receipts {
         match receipt {
@@ -1912,7 +1919,7 @@ fn captured(
     if input.tool_name == "Bash" && inkling::domain::detect::worth_reading(command) {
         let created = touched
             .iter()
-            .find(|(_, why)| *why == "gh pr create")
+            .find(|(_, why)| *why == Why::Create)
             .map(|(reference, _)| reference);
         for said in inkling::domain::said::said(command, created, &config.github.hosts) {
             notes.push(Note::Said {
@@ -1926,23 +1933,22 @@ fn captured(
     notes
 }
 
-/// What a session did, from what made the hook notice it. `None` for a
-/// reason nobody mapped, which a test over `detect::LABELS` rules out.
-fn action(why: &str) -> Option<&'static str> {
-    Some(match why {
-        "gh pr create" => "opened",
-        "gh pr comment" | "acli jira workitem comment create" => "commented",
-        "gh pr review --approve" => "approved",
-        "gh pr review --request-changes" => "requested changes",
-        "gh pr review --comment" => "reviewed",
-        "gh pr merge" => "merged",
-        "gh pr ready" => "readied",
-        "gh pr edit" => "edited",
-        "gh pr view" | "gh pr checks" | "acli jira workitem" | "browse url" => "viewed",
-        "git push" => "pushed",
-        "slack send" | "chat.postMessage" => "posted",
-        _ => return None,
-    })
+/// What a session did, from what made the hook notice it.
+fn action(why: inkling::domain::detect::Why) -> &'static str {
+    use inkling::domain::detect::Why;
+    match why {
+        Why::Create => "opened",
+        Why::Comment | Why::IssueComment => "commented",
+        Why::Approve => "approved",
+        Why::RequestChanges => "requested changes",
+        Why::Reviewed => "reviewed",
+        Why::Merge => "merged",
+        Why::Ready => "readied",
+        Why::Edit => "edited",
+        Why::View | Why::Checks | Why::Issue | Why::Browse => "viewed",
+        Why::Push => "pushed",
+        Why::SlackSend | Why::ChatPost => "posted",
+    }
 }
 
 /// The branch checked out where the session's Bash runs, which is what `gh pr
@@ -2033,7 +2039,7 @@ fn post_tool(input: &HookInput, config: &Config, common: &Common) -> Result<(), 
                     file.watch(reference, &owner, deadline, clock.now());
                     file.remember_head(reference, head.clone());
                     if !known {
-                        new.push((reference.clone(), "git push"));
+                        new.push((reference.clone(), detect::Why::Push));
                     }
                 }
                 new
@@ -2060,7 +2066,7 @@ fn post_tool(input: &HookInput, config: &Config, common: &Common) -> Result<(), 
             %reference,
             owner,
             tool = input.tool_name,
-            matched = why,
+            matched = why.as_str(),
             deadline = stamp(deadline),
             "watch registered automatically"
         );
@@ -4008,7 +4014,7 @@ mod tests {
             touched,
             [(
                 slack_message("C0123ABCD", "1786596050.245879"),
-                "slack send"
+                inkling::domain::detect::Why::SlackSend
             )]
         );
         assert!(pushed.is_empty());
@@ -4099,7 +4105,7 @@ mod tests {
             noticed(&input, &Config::default()).0,
             [(
                 slack_message("C0123ABCD", "1786596050.245879"),
-                "chat.postMessage"
+                inkling::domain::detect::Why::ChatPost
             )]
         );
     }
@@ -4376,22 +4382,6 @@ mod tests {
                 },
             ],
             "the link in the body is words, not something the session did"
-        );
-    }
-
-    #[test]
-    fn every_reason_to_notice_something_names_what_was_done() {
-        use inkling::domain::{detect, slack};
-        let unmapped: Vec<_> = detect::LABELS
-            .into_iter()
-            .chain(["slack send", slack::POST_METHOD])
-            .filter(|why| super::action(why).is_none())
-            .collect();
-        assert!(unmapped.is_empty(), "{unmapped:?}");
-        assert_eq!(
-            super::action("gh pr renamed"),
-            None,
-            "no fallback to viewed"
         );
     }
 

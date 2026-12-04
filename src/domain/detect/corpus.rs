@@ -24,7 +24,7 @@ fn reading(command: &str, output: &str) -> String {
     }
     let touched = touched(command, output, &hosts);
     for (reference, why) in &touched {
-        lines.push(format!("touched {} <{why}>", reference.key()));
+        lines.push(format!("touched {} <{}>", reference.key(), why.as_str()));
     }
     for push in pushed(command, output, &hosts) {
         lines.push(format!("pushed {}:{}", push.repository(), push.branch));
@@ -42,7 +42,7 @@ fn reading(command: &str, output: &str) -> String {
     }
     let created = touched
         .iter()
-        .find(|(_, why)| *why == "gh pr create")
+        .find(|(_, why)| *why == super::Why::Create)
         .map(|(reference, _)| reference);
     for said in said(command, created, &hosts) {
         lines.push(format!(

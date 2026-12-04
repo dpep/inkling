@@ -185,54 +185,75 @@ pub fn detect(text: &str, hosts: &[String]) -> Vec<Reference> {
     found
 }
 
+/// Why a reference was noticed: the command, or the kind of it, that named it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Why {
+    Create,
+    View,
+    Checks,
+    Ready,
+    Merge,
+    Edit,
+    Comment,
+    Approve,
+    RequestChanges,
+    Reviewed,
+    Issue,
+    IssueComment,
+    Push,
+    Browse,
+    SlackSend,
+    ChatPost,
+}
+
+impl Why {
+    /// How the log's `matched=` spells it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Why::Create => "gh pr create",
+            Why::View => "gh pr view",
+            Why::Checks => "gh pr checks",
+            Why::Ready => "gh pr ready",
+            Why::Merge => "gh pr merge",
+            Why::Edit => "gh pr edit",
+            Why::Comment => "gh pr comment",
+            Why::Approve => "gh pr review --approve",
+            Why::RequestChanges => "gh pr review --request-changes",
+            Why::Reviewed => "gh pr review --comment",
+            Why::Issue => ISSUE_COMMAND,
+            Why::IssueComment => "acli jira workitem comment create",
+            Why::Push => "git push",
+            Why::Browse => "browse url",
+            Why::SlackSend => "slack send",
+            Why::ChatPost => crate::domain::slack::POST_METHOD,
+        }
+    }
+}
+
 /// Commands whose text or output names a pull request the caller is working
-/// on. Not `gh pr list` or `gh pr status`: those name everybody's.
-const PULL_COMMANDS: [&str; 8] = [
-    "gh pr create",
-    "gh pr view",
-    "gh pr checks",
-    "gh pr ready",
-    "gh pr merge",
-    "gh pr edit",
-    "gh pr comment",
-    "gh pr review",
+/// on, and why each is noticed; `gh pr review`'s is its kind, from `REVIEWS`.
+/// Not `gh pr list` or `gh pr status`: those name everybody's.
+const PULL_COMMANDS: [(&str, Why); 8] = [
+    ("gh pr create", Why::Create),
+    ("gh pr view", Why::View),
+    ("gh pr checks", Why::Checks),
+    ("gh pr ready", Why::Ready),
+    ("gh pr merge", Why::Merge),
+    ("gh pr edit", Why::Edit),
+    ("gh pr comment", Why::Comment),
+    ("gh pr review", Why::Reviewed),
 ];
 
 /// The kinds of `gh pr review`, by flag. gh refuses a review with none of
 /// them, or more than one.
-const REVIEWS: [(&[&str], &str); 3] = [
-    (&["-a", "--approve"], "gh pr review --approve"),
-    (
-        &["-r", "--request-changes"],
-        "gh pr review --request-changes",
-    ),
-    (&["-c", "--comment"], "gh pr review --comment"),
+const REVIEWS: [(&[&str], Why); 3] = [
+    (&["-a", "--approve"], Why::Approve),
+    (&["-r", "--request-changes"], Why::RequestChanges),
+    (&["-c", "--comment"], Why::Reviewed),
 ];
 
 const ISSUE_COMMAND: &str = "acli jira workitem";
-const ISSUE_COMMENT: &str = "acli jira workitem comment create";
 const BROWSE: &str = "atlassian.net/browse/";
-const PUSH: &str = "git push";
-const BROWSED: &str = "browse url";
-
-/// Every reason `touched` gives for a reference, so a caller that maps them
-/// can be checked against all of them. `touched` asserts it gives no other.
-pub const LABELS: [&str; 14] = [
-    "gh pr create",
-    "gh pr view",
-    "gh pr checks",
-    "gh pr ready",
-    "gh pr merge",
-    "gh pr edit",
-    "gh pr comment",
-    REVIEWS[0].1,
-    REVIEWS[1].1,
-    REVIEWS[2].1,
-    ISSUE_COMMAND,
-    ISSUE_COMMENT,
-    PUSH,
-    BROWSED,
-];
 
 /// Enough output to find a reference in, and no more.
 ///
@@ -262,7 +283,7 @@ pub fn worth_reading(command: &str) -> bool {
     might_push(command)
         || command.contains(BROWSE)
         || command.contains(ISSUE_COMMAND)
-        || PULL_COMMANDS.iter().any(|verb| command.contains(verb))
+        || PULL_COMMANDS.iter().any(|(verb, _)| command.contains(verb))
         || MOVES.iter().any(|step| command.contains(step.verb))
 }
 
@@ -273,48 +294,47 @@ pub fn worth_reading(command: &str) -> bool {
 /// unambiguous, or from a Jira key that was an *argument* to `acli`. Never
 /// from a key-shaped word in arbitrary output: `UTF-8`, `SHA-256` and
 /// `CVE-2024` are all issue keys as far as the shape goes.
-pub fn touched(command: &str, output: &str, hosts: &[String]) -> Vec<(Reference, &'static str)> {
+pub fn touched(command: &str, output: &str, hosts: &[String]) -> Vec<(Reference, Why)> {
     let output = capped(output);
-    let mut found: Vec<(Reference, &'static str)> = Vec::new();
-    let mut add = |reference: Reference, why: &'static str| {
-        debug_assert!(LABELS.contains(&why), "{why} is missing from LABELS");
+    let mut found: Vec<(Reference, Why)> = Vec::new();
+    let mut add = |reference: Reference, why: Why| {
         if found.len() < MAX_REFERENCES && !found.iter().any(|(seen, _)| *seen == reference) {
             found.push((reference, why));
         }
     };
 
-    let ran: Vec<(&'static str, &'static str, Vec<Word>)> = PULL_COMMANDS
+    let ran: Vec<(Why, Vec<Word>)> = PULL_COMMANDS
         .iter()
-        .filter_map(|verb| {
+        .filter_map(|(verb, why)| {
             let words = run(command, verb)?;
-            Some((*verb, pull_label(verb, &words)?, words))
+            Some((pull_label(*why, &words)?, words))
         })
         .collect();
-    for (verb, why, words) in &ran {
+    for (why, words) in &ran {
         // `gh pr create`'s arguments name no pull request: the one it made
         // is in its output.
-        if *verb == "gh pr create" {
+        if *why == Why::Create {
             continue;
         }
         for reference in detect(&arguments(words), hosts) {
-            add(reference, why);
+            add(reference, *why);
         }
         if let Some(reference) = numbered(words, hosts) {
-            add(reference, why);
+            add(reference, *why);
         }
     }
     // The output is the whole line's, read for the first verb only: once
     // `gh pr view` has printed a body, every URL after it is prose.
     match ran.first() {
-        Some(("gh pr create", _, _)) => {
+        Some((Why::Create, _)) => {
             if let Some(reference) = created(command, output, hosts) {
-                add(reference, "gh pr create");
+                add(reference, Why::Create);
             }
         }
-        Some(("gh pr view", _, _)) | None => {}
-        Some((_, why, _)) => {
+        Some((Why::View, _)) | None => {}
+        Some((why, _)) => {
             for reference in detect(output, hosts) {
-                add(reference, why);
+                add(reference, *why);
             }
         }
     }
@@ -323,14 +343,14 @@ pub fn touched(command: &str, output: &str, hosts: &[String]) -> Vec<(Reference,
         // URL, and some remotes print it. When none does, `pushed` names the
         // branch and the hook looks it up.
         for reference in detect(output, hosts) {
-            add(reference, PUSH);
+            add(reference, Why::Push);
         }
     }
     if let Some(words) = run(command, ISSUE_COMMAND) {
         let literal: Vec<&str> = words.iter().filter_map(Word::literal).collect();
         let why = match literal.as_slice() {
-            ["comment", "create", ..] => ISSUE_COMMENT,
-            _ => ISSUE_COMMAND,
+            ["comment", "create", ..] => Why::IssueComment,
+            _ => Why::Issue,
         };
         for word in literal.iter().flat_map(|word| word.split('=')) {
             if let Some(reference) = parse_jira(word) {
@@ -342,7 +362,7 @@ pub fn touched(command: &str, output: &str, hosts: &[String]) -> Vec<(Reference,
         if word.contains(BROWSE)
             && let Some(reference) = parse_jira(word)
         {
-            add(reference, BROWSED);
+            add(reference, Why::Browse);
         }
     }
     found
@@ -383,11 +403,11 @@ fn is_name(part: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
-/// Why a pull request command is noticed: its verb, or for `gh pr review`
-/// the kind of review its arguments, `words`, ask for.
-fn pull_label(verb: &'static str, words: &[Word]) -> Option<&'static str> {
-    if verb != "gh pr review" {
-        return Some(verb);
+/// Why a pull request command is noticed: as its verb is, or for `gh pr
+/// review` the kind of review its arguments, `words`, ask for.
+fn pull_label(why: Why, words: &[Word]) -> Option<Why> {
+    if why != Why::Reviewed {
+        return Some(why);
     }
     let mut kinds = REVIEWS.iter().filter(|(flags, _)| {
         words
@@ -1319,7 +1339,7 @@ mod touched_tests {
         let tagged = |command: &str, output: &str| -> Vec<String> {
             touched(command, output, &hosts())
                 .into_iter()
-                .map(|(reference, why)| format!("{reference} {why}"))
+                .map(|(reference, why)| format!("{reference} {}", why.as_str()))
                 .collect()
         };
         assert_eq!(
@@ -1410,7 +1430,7 @@ mod touched_tests {
             &hosts(),
         )
         .into_iter()
-        .map(|(_, why)| why)
+        .map(|(_, why)| why.as_str())
         .collect();
         assert_eq!(why, ["gh pr checks"]);
     }
@@ -1456,7 +1476,7 @@ mod touched_tests {
         let why = |command: &str| -> Vec<&str> {
             touched(command, "", &hosts())
                 .into_iter()
-                .map(|(_, why)| why)
+                .map(|(_, why)| why.as_str())
                 .collect()
         };
         let url = "https://github.com/dpep/inkling/pull/7";

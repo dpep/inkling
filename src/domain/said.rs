@@ -19,37 +19,51 @@ struct Write {
     verb: &'static str,
     title: &'static [&'static str],
     body: &'static [&'static str],
+    on: On,
+}
+
+/// How a command names what it wrote on.
+#[derive(Clone, Copy)]
+enum On {
+    /// Not at all: it writes on the pull request it made.
+    Created,
+    /// A pull request's URL, or its number and `--repo`.
+    PullRequest,
+    /// A Jira key.
+    Issue,
 }
 
 const WRITES: [Write; 4] = [
-    // Names no pull request in its arguments: it writes on the one it made.
     Write {
         verb: "gh pr create",
         title: &["--title", "-t"],
         body: &["--body", "-b"],
+        on: On::Created,
     },
     Write {
         verb: "gh pr comment",
         title: &[],
         body: &["--body", "-b"],
+        on: On::PullRequest,
     },
     Write {
         verb: "gh pr review",
         title: &[],
         body: &["--body", "-b"],
+        on: On::PullRequest,
     },
     Write {
         verb: "acli jira workitem comment",
         title: &[],
         body: &["--body"],
+        on: On::Issue,
     },
 ];
 
-/// What one command wrote, on what, and with which verb.
+/// What one command wrote, and on what.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Said {
     pub reference: Reference,
-    pub verb: &'static str,
     /// The title it was given, when the command gave one.
     pub title: Option<String>,
     /// Everything it wrote, title included.
@@ -86,7 +100,6 @@ pub fn said(command: &str, created: Option<&Reference>, hosts: &[String]) -> Vec
         };
         found.push(Said {
             reference,
-            verb: write.verb,
             title: title
                 .map(|t| t.trim().to_string())
                 .filter(|t| !t.is_empty()),
@@ -105,7 +118,7 @@ fn named(
     created: Option<&Reference>,
     hosts: &[String],
 ) -> Option<Reference> {
-    if write.verb == "gh pr create" {
+    if let On::Created = write.on {
         return created.cloned();
     }
     let carries: Vec<&str> = write.title.iter().chain(write.body).copied().collect();
@@ -125,7 +138,7 @@ fn named(
         }
         plain.push(word);
     }
-    if write.verb.starts_with("acli") {
+    if let On::Issue = write.on {
         return plain.iter().find_map(|word| detect::parse_jira(word));
     }
     detect::detect(&plain.join(" "), hosts)
@@ -182,7 +195,6 @@ mod tests {
             said,
             vec![Said {
                 reference: pr(12),
-                verb: "gh pr create",
                 title: Some("Recall: a local index".into()),
                 text: "Recall: a local index\n\nWhat it does".into(),
             }]
@@ -225,7 +237,6 @@ mod tests {
         );
         assert_eq!(said.len(), 1);
         assert_eq!(said[0].reference, pr(7));
-        assert_eq!(said[0].verb, "gh pr comment");
     }
 
     #[test]
