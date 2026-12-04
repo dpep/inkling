@@ -355,9 +355,9 @@ Two caveats:
 
 It is deliberately narrow: being wrong means a session told about something nobody asked for.
 
-- `gh pr create|view|checks|ready|merge|edit|comment`: the pull request named in the command's own
-  arguments, up to any `--body` or `--title`, plus the URL `gh pr create` prints. A pull request
-  linked from a description or a comment doesn't count.
+- `gh pr create|view|checks|ready|merge|edit|comment|review`: the pull request named in the
+  command's own arguments, up to any `--body` or `--title`, plus the URL `gh pr create` prints. A
+  pull request linked from a description or a comment doesn't count.
 - `gh pr list` is not read at all: it names everybody's.
 - `acli jira workitem`: a Jira key only where it is an argument. Never a key-shaped word in
   output, where `UTF-8`, `SHA-256` and `CVE-2024` all qualify.
@@ -396,7 +396,7 @@ reading is older than 60s and no server is running.
 Inkling keeps a local index of everything it has already seen. That covers each
 reading's title and state, who commented and when, and every transition. It
 also covers what this machine's sessions did and wrote: the pull requests they
-opened, pushed and commented on, with their titles and bodies, and what they
+opened, pushed, reviewed and commented on, with their titles and bodies, and what they
 posted to Slack. Nothing extra is fetched, so it only remembers what it already
 saw.
 

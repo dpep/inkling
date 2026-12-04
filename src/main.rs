@@ -1860,7 +1860,10 @@ fn captured(
 fn action(why: &str) -> Option<&'static str> {
     Some(match why {
         "gh pr create" => "opened",
-        "gh pr comment" => "commented",
+        "gh pr comment" | "acli jira workitem comment create" => "commented",
+        "gh pr review --approve" => "approved",
+        "gh pr review --request-changes" => "requested changes",
+        "gh pr review --comment" => "reviewed",
         "gh pr merge" => "merged",
         "gh pr ready" => "readied",
         "gh pr edit" => "edited",
@@ -4324,6 +4327,45 @@ mod tests {
             None,
             "no fallback to viewed"
         );
+    }
+
+    #[test]
+    fn a_review_or_jira_comment_is_recalled_as_what_it_was() {
+        let did = |command: &str| -> Vec<String> {
+            captured_from(serde_json::json!({
+                "session_id": "s",
+                "tool_name": "Bash",
+                "tool_input": {"command": command},
+                "tool_response": {"stdout": "", "stderr": ""}
+            }))
+            .into_iter()
+            .map(|note| match note {
+                inkling::recall::Note::Did { action, .. }
+                | inkling::recall::Note::Said { action, .. } => action,
+            })
+            .collect()
+        };
+        let url = "https://github.com/dpep/inkling/pull/7";
+        for (command, expected) in [
+            (
+                format!("gh pr review --approve {url} --body 'Ship it'"),
+                ["approved", "wrote"],
+            ),
+            (
+                format!("gh pr review {url} --request-changes -b 'Needs tests'"),
+                ["requested changes", "wrote"],
+            ),
+            (
+                format!("gh pr review {url} -c -b 'One thought'"),
+                ["reviewed", "wrote"],
+            ),
+            (
+                "acli jira workitem comment create --key AI-7 --body 'Fixed'".into(),
+                ["commented", "wrote"],
+            ),
+        ] {
+            assert_eq!(did(&command), expected, "{command}");
+        }
     }
 
     #[test]

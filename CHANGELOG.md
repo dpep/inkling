@@ -4,13 +4,15 @@
 
 - **`inkling recall`** searches a local index of everything Inkling has seen. That covers each
   reading's title and state, who commented and when, and every transition. It also covers what
-  this machine's sessions did (opened, pushed, viewed, merged, posted) and wrote: a pull request's
-  title and body, including the `--body "$(cat <<'EOF' …)"` form, plus comments, reviews and Slack
+  this machine's sessions did (opened, pushed, viewed, merged, commented, approved, requested
+  changes, reviewed, posted) and wrote: a pull request's title and body, including the `--body "$(cat <<'EOF' …)"` form, plus comments, reviews and Slack
   posts. Search by words or a link, filter with `--since`, `--until`, `--who`, `--source`, `--mine`
   and `--session`, cap with `--limit`; add `--json` or `--ndjson` for scripts. No new upstream reads, and no one else's prose is stored.
   The index is `recall.db` beside `watches.json`, so it moves with `--watches`, or on its own with
   `--recall`. It starts empty and fills
   as readings and the `post-tool` hook run.
+- **A pull request a session reviews is watched**: `gh pr review --approve|--request-changes|--comment`
+  with the pull request's URL, as `gh pr comment` already was. Needs the `post-tool` hook.
 - **`inkling status` shows the recall index**: items, what sessions wrote, since when, size and
   when it was last written, or why it can't be written.
 - **Works behind a TLS-intercepting proxy.** GitHub requests trust the OS's certificate store

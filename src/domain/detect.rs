@@ -181,7 +181,7 @@ pub fn detect(text: &str, hosts: &[String]) -> Vec<Reference> {
 
 /// Commands whose text or output names a pull request the caller is working
 /// on. Not `gh pr list` or `gh pr status`: those name everybody's.
-const PULL_COMMANDS: [&str; 7] = [
+const PULL_COMMANDS: [&str; 8] = [
     "gh pr create",
     "gh pr view",
     "gh pr checks",
@@ -189,16 +189,29 @@ const PULL_COMMANDS: [&str; 7] = [
     "gh pr merge",
     "gh pr edit",
     "gh pr comment",
+    "gh pr review",
+];
+
+/// The kinds of `gh pr review`, by flag. gh refuses a review with none of
+/// them, or more than one.
+const REVIEWS: [(&[&str], &str); 3] = [
+    (&["-a", "--approve"], "gh pr review --approve"),
+    (
+        &["-r", "--request-changes"],
+        "gh pr review --request-changes",
+    ),
+    (&["-c", "--comment"], "gh pr review --comment"),
 ];
 
 const ISSUE_COMMAND: &str = "acli jira workitem";
+const ISSUE_COMMENT: &str = "acli jira workitem comment create";
 const BROWSE: &str = "atlassian.net/browse/";
 const PUSH: &str = "git push";
 const BROWSED: &str = "browse url";
 
 /// Every reason `touched` gives for a reference, so a caller that maps them
 /// can be checked against all of them. `touched` asserts it gives no other.
-pub const LABELS: [&str; 10] = [
+pub const LABELS: [&str; 14] = [
     "gh pr create",
     "gh pr view",
     "gh pr checks",
@@ -206,7 +219,11 @@ pub const LABELS: [&str; 10] = [
     "gh pr merge",
     "gh pr edit",
     "gh pr comment",
+    REVIEWS[0].1,
+    REVIEWS[1].1,
+    REVIEWS[2].1,
     ISSUE_COMMAND,
+    ISSUE_COMMENT,
     PUSH,
     BROWSED,
 ];
@@ -260,27 +277,30 @@ pub fn touched(command: &str, output: &str, hosts: &[String]) -> Vec<(Reference,
         }
     };
 
-    let run: Vec<(&'static str, usize)> = PULL_COMMANDS
+    let run: Vec<(&'static str, &'static str, usize)> = PULL_COMMANDS
         .iter()
-        .filter_map(|verb| run_at(command, verb).map(|at| (*verb, at)))
+        .filter_map(|verb| {
+            let at = run_at(command, verb)?;
+            Some((*verb, pull_label(verb, &command[at + verb.len()..])?, at))
+        })
         .collect();
-    for (verb, at) in &run {
+    for (verb, why, at) in &run {
         for reference in detect(arguments(&command[*at..], verb), hosts) {
-            add(reference, verb);
+            add(reference, why);
         }
     }
     // The output is the whole line's, read for the first verb only: once
     // `gh pr view` has printed a body, every URL after it is prose.
     match run.first() {
-        Some(("gh pr create", _)) => {
+        Some(("gh pr create", _, _)) => {
             if let Some(reference) = created(command, output, hosts) {
                 add(reference, "gh pr create");
             }
         }
-        Some(("gh pr view", _)) | None => {}
-        Some((verb, _)) => {
+        Some(("gh pr view", _, _)) | None => {}
+        Some((_, why, _)) => {
             for reference in detect(output, hosts) {
-                add(reference, verb);
+                add(reference, why);
             }
         }
     }
@@ -294,9 +314,15 @@ pub fn touched(command: &str, output: &str, hosts: &[String]) -> Vec<(Reference,
     }
     if let Some(at) = run_at(command, ISSUE_COMMAND) {
         let arguments = &command[at + ISSUE_COMMAND.len()..];
+        let why = match words(arguments).as_deref() {
+            Some([comment, create, ..]) if comment == "comment" && create == "create" => {
+                ISSUE_COMMENT
+            }
+            _ => ISSUE_COMMAND,
+        };
         for word in arguments.split(|c: char| c.is_whitespace() || c == '=') {
             if let Some(reference) = parse_jira(word) {
-                add(reference, ISSUE_COMMAND);
+                add(reference, why);
             }
         }
     }
@@ -308,6 +334,20 @@ pub fn touched(command: &str, output: &str, hosts: &[String]) -> Vec<(Reference,
         }
     }
     found
+}
+
+/// Why a pull request command is noticed: its verb, or for `gh pr review`
+/// the kind of review `rest`, its arguments, asks for.
+fn pull_label(verb: &'static str, rest: &str) -> Option<&'static str> {
+    if verb != "gh pr review" {
+        return Some(verb);
+    }
+    let words = words(rest)?;
+    let mut kinds = REVIEWS
+        .iter()
+        .filter(|(flags, _)| words.iter().any(|word| flags.contains(&word.as_str())));
+    let (_, why) = kinds.next()?;
+    kinds.next().is_none().then_some(*why)
 }
 
 /// The pull request `gh pr create` made: the one URL in the output that the
@@ -1335,6 +1375,42 @@ mod touched_tests {
         .map(|(_, why)| why)
         .collect();
         assert_eq!(why, ["gh pr checks"]);
+    }
+
+    #[test]
+    fn a_review_or_comment_says_which_kind_it_was() {
+        let why = |command: &str| -> Vec<&str> {
+            touched(command, "", &hosts())
+                .into_iter()
+                .map(|(_, why)| why)
+                .collect()
+        };
+        let url = "https://github.com/dpep/inkling/pull/7";
+        for (command, expected) in [
+            (
+                format!("gh pr review --approve {url}"),
+                vec!["gh pr review --approve"],
+            ),
+            (
+                format!("gh pr review {url} -r -b 'needs tests'"),
+                vec!["gh pr review --request-changes"],
+            ),
+            (
+                format!("gh pr review {url} --comment --body 'a thought'"),
+                vec!["gh pr review --comment"],
+            ),
+            (format!("gh pr review {url} --approve --comment"), vec![]),
+            (
+                "acli jira workitem comment create --key AI-7 --body done".into(),
+                vec!["acli jira workitem comment create"],
+            ),
+            (
+                "acli jira workitem comment list --key AI-7".into(),
+                vec!["acli jira workitem"],
+            ),
+        ] {
+            assert_eq!(why(&command), expected, "{command}");
+        }
     }
 
     #[test]

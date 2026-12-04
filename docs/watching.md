@@ -1380,7 +1380,7 @@ state per reference. `log` is append-only and holds four kinds of row:
 
 - every transition;
 - who commented, reviewed, approved or replied, and when;
-- what a session did: opened, pushed, viewed, merged;
+- what a session did: opened, pushed, viewed, merged, commented, reviewed;
 - what a session wrote.
 
 A trigram FTS5 index over titles and that writing matches parts of words in any
