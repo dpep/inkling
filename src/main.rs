@@ -50,7 +50,7 @@ struct Common {
     /// Watches and their events. Defaults to $XDG_STATE_HOME/inkling/watches.json
     #[arg(long, global = true)]
     watches: Option<PathBuf>,
-    /// The recall index. Defaults to $XDG_STATE_HOME/inkling/recall.db
+    /// The recall index. Defaults to recall.db beside the watches file.
     #[arg(long, global = true)]
     recall: Option<PathBuf>,
     /// More detail; repeat for more (-vv).
@@ -2415,13 +2415,15 @@ fn recall_summary(recall: &inkling::recall::Recall, now: DateTime<Utc>) -> Strin
     }
 }
 
+/// `--recall`, or `recall.db` beside the watch store in use, as the server's
+/// files are (`serve_dir`): a scratch `--watches` mustn't write into the live
+/// index.
 fn recall_store(common: &Common) -> inkling::recall::Recall {
-    inkling::recall::Recall::new(
-        common
-            .recall
-            .clone()
-            .unwrap_or_else(inkling::recall::Recall::default_path),
-    )
+    inkling::recall::Recall::new(common.recall.clone().unwrap_or_else(|| {
+        let mut path = watch_store(common).path().to_path_buf();
+        path.set_file_name("recall.db");
+        path
+    }))
 }
 
 fn watch_store(common: &Common) -> inkling::adapters::watches_json::WatchStore {
@@ -4466,6 +4468,29 @@ mod tests {
         assert!(
             line.starts_with("can't write: attempt to write a readonly database ("),
             "{line}"
+        );
+    }
+
+    #[test]
+    fn recall_sits_beside_the_watches_in_use_unless_moved() {
+        let recall = |args: &[&str]| {
+            let cli = <super::Cli as clap::Parser>::parse_from(
+                ["inkling"].iter().chain(args).chain(&["status"]),
+            );
+            super::recall_store(&cli.common).path().to_path_buf()
+        };
+        assert_eq!(
+            recall(&["--watches", "/scratch/w.json"]),
+            std::path::Path::new("/scratch/recall.db")
+        );
+        assert_eq!(
+            recall(&[
+                "--watches",
+                "/scratch/w.json",
+                "--recall",
+                "/elsewhere/r.db"
+            ]),
+            std::path::Path::new("/elsewhere/r.db")
         );
     }
 

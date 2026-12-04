@@ -507,9 +507,11 @@ Everything lives in `$XDG_STATE_HOME/inkling/` (usually `~/.local/state/inkling/
 - `waits.json` coordinates `inkling wait` processes.
 - `state.json` caches your Slack identity and channel names.
 - `recall.db` is the [recall](#recall) index, written `0600` because it holds what your sessions
-  wrote. Deleting it forgets the history and nothing else. `--recall` moves it.
-- The resident server's lock and status file sit beside `watches.json`, so `--watches` moves them
-  with it. `--waits` and `--state` move their own files.
+  wrote. It is disposable: delete `recall.db*` to start over, forgetting the history and nothing
+  else.
+- `recall.db` and the resident server's lock and status file sit beside `watches.json`, so
+  `--watches` moves them with it; `--recall` moves the index on its own. `--waits` and `--state`
+  move their own files.
 
 ## Design notes
 

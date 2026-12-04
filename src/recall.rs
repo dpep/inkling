@@ -103,13 +103,6 @@ impl Recall {
         Self { path: path.into() }
     }
 
-    /// `$XDG_STATE_HOME/inkling/recall.db`, beside `watches.json`.
-    pub fn default_path() -> PathBuf {
-        let mut path = crate::adapters::store_json::JsonStore::default_path();
-        path.set_file_name("recall.db");
-        path
-    }
-
     pub fn path(&self) -> &Path {
         &self.path
     }

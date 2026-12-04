@@ -8,7 +8,8 @@
   title and body, including the `--body "$(cat <<'EOF' …)"` form, plus comments, reviews and Slack
   posts. Search by words or a link, filter with `--since`, `--until`, `--who`, `--source`, `--mine`
   and `--session`, cap with `--limit`; add `--json` or `--ndjson` for scripts. No new upstream reads, and no one else's prose is stored.
-  The index is `recall.db` beside `watches.json`, moved with `--recall`. It starts empty and fills
+  The index is `recall.db` beside `watches.json`, so it moves with `--watches`, or on its own with
+  `--recall`. It starts empty and fills
   as readings and the `post-tool` hook run.
 - **`inkling status` shows the recall index**: items, what sessions wrote, since when, size and
   when it was last written, or why it can't be written.
