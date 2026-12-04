@@ -805,7 +805,11 @@ fn runs_push(command: &str) -> bool {
                 words.next();
             }
             Some(option) if option.starts_with('-') => {}
-            subcommand => return subcommand == Some("push"),
+            // A dry run prints what it would push, as if it had.
+            subcommand => {
+                return subcommand == Some("push")
+                    && !words.any(|word| matches!(word, Some("-n" | "--dry-run")));
+            }
         }
     }
     false

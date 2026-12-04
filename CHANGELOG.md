@@ -38,6 +38,7 @@
 - **A link in a merge's subject starts no watch.** `gh pr merge 5 --subject "Revert <url>"` watches
   #5, not the pull request it reverts, as a link in a `--body` or `--title` already didn't. A pull
   request named after a body (`gh pr comment --body "…" <url>`) is watched.
+- **`git push --dry-run` (`-n`) is no push**: it watches nothing and stirs no watch.
 
 ## 0.4.2 — 2026-11-20
 

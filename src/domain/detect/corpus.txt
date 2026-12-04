@@ -1488,3 +1488,16 @@ https://github.com/o/r/pull/13
 >>>>>
 touched github.com/o/r#12 <gh pr view>
 touched github.com/o/r#13 <gh pr view>
+=====
+git push --dry-run origin feat
+>>>>>
+nothing
+=====
+git push -n
+>>>>>
+nothing
+=====
+git push --no-verify origin feat
+>>>>>
+touched github.com/o/r#99 <git push>
+pushed o/r:main
