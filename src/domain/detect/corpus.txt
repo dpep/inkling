@@ -3,6 +3,24 @@
 touched github.com/o/r#99 <git push>
 pushed o/r:main
 =====
+gh pr edit --add-label bug
+-----
+https://github.com/o/r/pull/7
+>>>>>
+touched github.com/o/r#7 <gh pr edit>
+=====
+gh pr edit --add-reviewer alice --base main
+-----
+https://github.com/o/r/pull/7
+>>>>>
+touched github.com/o/r#7 <gh pr edit>
+=====
+gh pr comment -b "$MSG"
+-----
+https://github.com/o/r/pull/7#issuecomment-123
+>>>>>
+touched github.com/o/r#7 <gh pr comment>
+=====
 (git push)
 >>>>>
 touched github.com/o/r#99 <git push>

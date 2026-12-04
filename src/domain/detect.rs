@@ -374,10 +374,14 @@ pub fn touched(command: &str, output: &str, hosts: &[String]) -> Vec<(Reference,
         // Output is only seen, unless the verb named no pull request and the
         // output names one: the one it acted on, as `gh pr comment` prints.
         Some((why, words)) => {
-            let bare = words.iter().all(|word| word.literal().is_some())
-                && arguments(words)
+            // Named nothing: no link, no number, and no word only the shell
+            // knows outside prose. A flag's value (`--add-label bug`) names
+            // nothing.
+            let arguments = arguments(words);
+            let bare = detect(&arguments, hosts).is_empty()
+                && !arguments
                     .split_whitespace()
-                    .all(|word| word.starts_with('-'));
+                    .any(|word| word == "$" || word.trim_start_matches('#').parse::<u64>().is_ok());
             let acted_on = bare.then(|| created(command, output, hosts)).flatten();
             for reference in detect(output, hosts) {
                 let why = match acted_on == Some(reference.clone()) {
@@ -520,7 +524,8 @@ pub(crate) fn run(command: &str, verb: &str) -> Option<Vec<Word>> {
 /// since it prints the body.
 fn arguments(words: &[Word]) -> String {
     let mut named = Vec::new();
-    let mut words = words.iter().map(|word| word.literal().unwrap_or(""));
+    // A word only the shell knows reads as `$`: it may name anything.
+    let mut words = words.iter().map(|word| word.literal().unwrap_or("$"));
     while let Some(word) = words.next() {
         let flag = word.split_once('=').map_or(word, |(flag, _)| flag);
         if !PROSE.contains(&flag) {
