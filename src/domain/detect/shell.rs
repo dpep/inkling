@@ -226,6 +226,7 @@ fn scan(line: &str, offset: usize, depth: usize, found: &mut Found) {
                     code.begin(i, offset);
                     push = Some(Frame::Double);
                 }
+                b'\\' if b.get(i + 1) == Some(&b'\n') => i += 1,
                 b'\\' => {
                     code.begin(i, offset);
                     i += 1;
@@ -340,13 +341,13 @@ pub(crate) fn words(command: &str) -> Option<Vec<Word>> {
                 break;
             }
             ' ' | '\t' => finish(&mut out, &mut word, &mut started, &mut opaque),
+            // A line continued: no character, and no word.
+            '\\' if chars.get(i + 1) == Some(&'\n') => i += 1,
             '\\' => {
                 started = true;
                 i += 1;
-                match chars.get(i) {
-                    Some('\n') => {}
-                    Some(&next) => word.push(next),
-                    None => {}
+                if let Some(&next) = chars.get(i) {
+                    word.push(next);
                 }
             }
             '\'' => {
@@ -499,6 +500,7 @@ mod tests {
             ("a # b; c\nd", vec!["a", "d"]),
             ("bash -c 'a; b' c", vec!["bash", "a", "b"]),
             ("a 'unclosed; b", vec!["a"]),
+            ("a && \\\n b", vec!["a", "b"]),
         ] {
             assert_eq!(words_run(line), expected, "{line}");
         }
@@ -542,6 +544,7 @@ mod tests {
             ),
             ("a 2>&1 b", Some(vec![lit("a")])),
             ("a >out b", Some(vec![lit("a")])),
+            ("a \\\n  b", Some(vec![lit("a"), lit("b")])),
             ("a 'b", None),
             ("a \"b", None),
         ] {
