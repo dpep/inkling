@@ -430,13 +430,51 @@ impl Recall {
         let Some(connection) = self.open_read()? else {
             return Ok(Vec::new());
         };
-        search(&connection, query).map_err(|e| self.unreadable(e))
+        let session = match &query.session {
+            Some(prefix) => Some(session(&connection, prefix).map_err(|e| self.unreadable(e))??),
+            None => None,
+        };
+        let query = Query {
+            session,
+            ..query.clone()
+        };
+        search(&connection, &query).map_err(|e| self.unreadable(e))
     }
 }
 
 /// Whether this process may write `path`, asked without changing it.
 fn writable(path: &Path) -> bool {
     std::fs::OpenOptions::new().write(true).open(path).is_ok()
+}
+
+/// The one session id starting with `prefix`, or `prefix` itself when none
+/// does. Refused when it starts more than one: merging two sessions' work
+/// silently would answer a question nobody asked.
+fn session(connection: &Connection, prefix: &str) -> rusqlite::Result<Result<String, String>> {
+    let mut statement = connection.prepare(
+        "SELECT DISTINCT session FROM log WHERE session LIKE ?1 ESCAPE '\\' ORDER BY session",
+    )?;
+    let ids = statement
+        .query_map([format!("{}%", like(prefix))], |row| {
+            text(row, 0).map(Option::unwrap_or_default)
+        })?
+        .collect::<rusqlite::Result<Vec<String>>>()?;
+    Ok(match ids.as_slice() {
+        [] => Ok(prefix.to_string()),
+        [id] => Ok(id.clone()),
+        ids => {
+            let shown = 8.max(prefix.chars().count() + 4);
+            let short: Vec<String> = ids
+                .iter()
+                .map(|id| id.chars().take(shown).collect())
+                .collect();
+            Err(format!(
+                "--session {prefix} starts {} sessions: {}; give more of the id",
+                ids.len(),
+                short.join(", ")
+            ))
+        }
+    })
 }
 
 /// A read-only connection and the file's version. `immutable` reads a WAL
@@ -689,7 +727,8 @@ pub struct Query {
     pub source: Option<String>,
     /// Only what some session did or wrote something on.
     pub mine: bool,
-    /// Only what this session did or wrote something on. A prefix will do.
+    /// Only what this session did or wrote something on. A prefix will do,
+    /// so long as only one session starts that way.
     pub session: Option<String>,
     pub limit: usize,
 }
@@ -771,10 +810,10 @@ fn search(connection: &Connection, query: &Query) -> rusqlite::Result<Vec<Hit>> 
     // "What were we working on yesterday" means what a session did
     // yesterday, not what it touched once and is still watched.
     if let Some(session) = &query.session {
-        let session = bind(format!("{}%", like(session)));
+        let session = bind(session.clone());
         sql.push_str(&format!(
             " AND EXISTS (SELECT 1 FROM log WHERE log.key = items.key
-                          AND session LIKE {session} ESCAPE '\\'{within})"
+                          AND session = {session}{within})"
         ));
     } else if query.mine {
         sql.push_str(&format!(
@@ -1706,6 +1745,36 @@ mod tests {
         assert_eq!(
             stored("SELECT length(CAST(body AS BLOB)) FROM search WHERE log IS NOT NULL"),
             65_535
+        );
+    }
+
+    #[test]
+    fn a_session_prefix_naming_two_sessions_is_refused_with_both() {
+        let (_dir, recall) = scratch();
+        for (session, n) in [("abc11111-aaaa", 1), ("abc22222-bbbb", 2)] {
+            recall.notes(
+                Utc::now(),
+                session,
+                &[Note::Did {
+                    reference: pr(n),
+                    action: "opened".into(),
+                }],
+            );
+        }
+        let session = |prefix: &str| {
+            recall.search(&Query {
+                session: Some(prefix.into()),
+                ..query(&[])
+            })
+        };
+        let error = session("abc").unwrap_err();
+        assert!(
+            error.contains("abc11111") && error.contains("abc22222"),
+            "{error}"
+        );
+        assert_eq!(
+            keys(&session("abc2").unwrap()),
+            vec!["github.com/dpep/inkling#2"]
         );
     }
 
