@@ -131,11 +131,19 @@ impl Recall {
             ));
         }
         if version < VERSION {
+            // Persistent once set, and it ignores the busy timeout: when two
+            // processes create the file together, whichever wins sets it.
+            let _ = connection.execute_batch("PRAGMA journal_mode = WAL");
+            // The schema in a transaction that waits its turn, re-checked
+            // inside it: the other process may have just written it.
             connection
                 .execute_batch(&format!(
-                    "PRAGMA journal_mode = WAL; {SCHEMA} PRAGMA user_version = {VERSION};"
+                    "BEGIN IMMEDIATE; {SCHEMA} PRAGMA user_version = {VERSION}; COMMIT;"
                 ))
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| {
+                    let _ = connection.execute_batch("ROLLBACK");
+                    e.to_string()
+                })?;
         }
         Ok(connection)
     }
@@ -280,7 +288,13 @@ impl Recall {
     ) {
         let started = std::time::Instant::now();
         let written = self.open().and_then(|mut connection| {
-            let tx = connection.transaction().map_err(|e| e.to_string())?;
+            // IMMEDIATE, not the default DEFERRED: these read before they
+            // write, and a deferred read can't wait to become a write — it
+            // fails at once when another process wrote in between, skipping
+            // the busy timeout. Measured: four writers lost 659 of 801 rows.
+            let tx = connection
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(|e| e.to_string())?;
             change(&tx).map_err(|e| e.to_string())?;
             tx.commit().map_err(|e| e.to_string())
         });
@@ -379,7 +393,9 @@ fn upsert(
          ON CONFLICT (key) DO UPDATE SET
              title = coalesce(?4, title),
              state = coalesce(?5, state),
-             last_seen = max(last_seen, ?6)",
+             last_seen = max(last_seen, ?6)
+         WHERE items.title IS NOT coalesce(?4, items.title)
+            OR items.state IS NOT coalesce(?5, items.state)",
         params![
             key,
             source(reference),
@@ -556,19 +572,21 @@ fn search(connection: &Connection, query: &Query) -> rusqlite::Result<Vec<Hit>> 
     }
     if let Some(who) = &query.who {
         // An actor, or the `by @alice` a transition's detail carries.
-        let like = bind(format!("%{}%", who.trim_start_matches('@')));
+        // Within the window too, like --mine: who said something then.
+        let pattern = bind(format!("%{}%", like(who.trim_start_matches('@'))));
         sql.push_str(&format!(
-            " AND EXISTS (SELECT 1 FROM log WHERE log.key = items.key
-                          AND (actor LIKE {like} OR (kind = 'event' AND text LIKE {like})))"
+            " AND EXISTS (SELECT 1 FROM log WHERE log.key = items.key{within}
+                          AND (actor LIKE {pattern} ESCAPE '\\'
+                               OR (kind = 'event' AND text LIKE {pattern} ESCAPE '\\')))"
         ));
     }
     // "What were we working on yesterday" means what a session did
     // yesterday, not what it touched once and is still watched.
     if let Some(session) = &query.session {
-        let session = bind(format!("{session}%"));
+        let session = bind(format!("{}%", like(session)));
         sql.push_str(&format!(
             " AND EXISTS (SELECT 1 FROM log WHERE log.key = items.key
-                          AND session LIKE {session}{within})"
+                          AND session LIKE {session} ESCAPE '\\'{within})"
         ));
     } else if query.mine {
         sql.push_str(&format!(
@@ -640,6 +658,18 @@ fn search(connection: &Connection, query: &Query) -> rusqlite::Result<Vec<Hit>> 
     Ok(out)
 }
 
+/// `text` as a literal inside a `LIKE … ESCAPE '\'` pattern.
+fn like(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if matches!(c, '%' | '_' | '\\') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
 fn column(connection: &Connection, sql: &str, key: &str) -> rusqlite::Result<Vec<String>> {
     let mut statement = connection.prepare_cached(sql)?;
     let rows = statement.query_map(params![key, NAMED as i64], |row| row.get(0))?;
@@ -664,8 +694,10 @@ fn matching(
             entry.1.push(excerpt);
         }
     };
-    let (long, short): (Vec<&String>, Vec<&String>) =
-        words.iter().partition(|word| word.chars().count() >= 3);
+    let (long, short): (Vec<&String>, Vec<&String>) = words
+        .iter()
+        .filter(|word| !word.trim().is_empty())
+        .partition(|word| word.chars().count() >= 3);
     if !long.is_empty() {
         let expression = long
             .iter()
@@ -692,8 +724,8 @@ fn matching(
     }
     for word in short {
         let mut statement =
-            connection.prepare("SELECT key, body FROM search WHERE body LIKE ?1")?;
-        let rows = statement.query_map([format!("%{word}%")], |row| {
+            connection.prepare("SELECT key, body FROM search WHERE body LIKE ?1 ESCAPE '\\'")?;
+        let rows = statement.query_map([format!("%{}%", like(word))], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?;
         for row in rows {
@@ -710,16 +742,20 @@ fn around(body: &str, word: &str) -> String {
     const WORDS: usize = 6;
     let flat = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
     let lower = body.to_lowercase();
-    // Lowercasing can change byte lengths; then offsets don't carry over.
-    let at = (!word.is_empty() && lower.len() == body.len())
-        .then(|| lower.find(&word.to_lowercase()))
-        .flatten();
-    let Some(at) = at else {
+    let needle = word.to_lowercase();
+    // Lowercasing can change byte lengths (`K`, the Kelvin sign, is three
+    // bytes that lowercase to one), and then offsets found in `lower` don't
+    // carry over to `body`. Use them only where they land on characters.
+    let found = (!needle.is_empty() && lower.len() == body.len())
+        .then(|| lower.find(&needle))
+        .flatten()
+        .map(|at| (at, at + needle.len()))
+        .filter(|&(at, end)| body.is_char_boundary(at) && body.is_char_boundary(end));
+    let Some((at, end)) = found else {
         let words: Vec<&str> = body.split_whitespace().collect();
         let more = if words.len() > 2 * WORDS { "…" } else { "" };
         return format!("{}{more}", words[..words.len().min(2 * WORDS)].join(" "));
     };
-    let end = at + word.len();
     let (before, after) = (&body[..at], &body[end..]);
     let start = before
         .char_indices()
@@ -1095,6 +1131,108 @@ mod tests {
             after: None,
             audience: Default::default(),
         }
+    }
+
+    #[test]
+    fn writers_in_several_processes_take_turns_rather_than_lose_rows() {
+        // Each thread its own connection, as the hook and the server are.
+        let (_dir, recall) = scratch();
+        let writers: Vec<_> = (0..4)
+            .map(|n| {
+                let recall = recall.clone();
+                std::thread::spawn(move || {
+                    for i in 0..50 {
+                        recall.notes(
+                            &format!("s{n}"),
+                            &[Note::Said {
+                                reference: pr(i),
+                                action: "wrote".into(),
+                                title: None,
+                                text: format!("words {n} {i}"),
+                            }],
+                        );
+                    }
+                })
+            })
+            .collect();
+        for writer in writers {
+            writer.join().unwrap();
+        }
+        let rows: i64 = Connection::open(recall.path())
+            .unwrap()
+            .query_row("SELECT count(*) FROM log", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(rows, 200);
+    }
+
+    #[test]
+    fn a_letter_that_lowercases_shorter_does_not_break_an_excerpt() {
+        // U+212A KELVIN SIGN: three bytes, lowercases to a one-byte `k`.
+        assert_eq!(
+            around("the kat \u{fc}nd", "\u{212A}at"),
+            "the [kat] \u{fc}nd"
+        );
+        assert_eq!(
+            around("\u{212A}elvin scale", "elvin"),
+            "\u{212A}elvin scale"
+        );
+        let (_dir, recall) = scratch();
+        recall.readings(&[(pr(1), sighting("the kat \u{fc}nd", State::Open))], &[]);
+        recall.search(&query(&["\u{212A}at"])).unwrap();
+    }
+
+    #[test]
+    fn like_wildcards_in_the_words_are_literal() {
+        let (_dir, recall) = scratch();
+        recall.readings(&[(pr(1), sighting("Plain", State::Open))], &[]);
+        recall.readings(&[(pr(2), sighting("100% done", State::Open))], &[]);
+        assert_eq!(recall.search(&query(&["_"])).unwrap().len(), 0);
+        assert_eq!(
+            keys(&recall.search(&query(&["%"])).unwrap()),
+            vec!["github.com/dpep/inkling#2"]
+        );
+        assert_eq!(recall.search(&query(&["", " "])).unwrap().len(), 0);
+        let who = Query {
+            who: Some("%".into()),
+            ..query(&[])
+        };
+        assert!(recall.search(&who).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_quiet_poll_writes_nothing() {
+        let (_dir, recall) = scratch();
+        let read = [(pr(1), sighting("Same", State::Open))];
+        recall.readings(&read, &[]);
+        let before = std::fs::read(recall.path()).unwrap();
+        let wal =
+            |p: &Path| std::fs::metadata(format!("{}-wal", p.display())).map_or(0, |m| m.len());
+        let wal_before = wal(recall.path());
+        std::thread::sleep(Duration::from_millis(1100));
+        recall.readings(&read, &[]);
+        assert_eq!(wal(recall.path()), wal_before, "nothing new in the log");
+        assert_eq!(std::fs::read(recall.path()).unwrap(), before);
+    }
+
+    #[test]
+    fn who_in_a_window_means_involved_in_that_window() {
+        let (_dir, recall) = scratch();
+        recall.readings(&[], &[event(pr(1), "by @alice")]);
+        std::thread::sleep(Duration::from_millis(1100));
+        let window = Utc::now();
+        recall.readings(&[], &[event(pr(1), "by @bob")]);
+        let alice = Query {
+            who: Some("alice".into()),
+            since: Some(window),
+            ..query(&[])
+        };
+        assert!(recall.search(&alice).unwrap().is_empty());
+        let bob = Query {
+            who: Some("bob".into()),
+            since: Some(window),
+            ..query(&[])
+        };
+        assert_eq!(recall.search(&bob).unwrap().len(), 1);
     }
 
     #[test]
