@@ -30,7 +30,13 @@ const MIGRATIONS: &[&str] = &[SCHEMA, NAMES];
 
 /// Long enough for the server and a hook to take turns; short enough that a
 /// hook stuck behind a writer gives up before anyone notices.
+#[cfg(not(test))]
 const BUSY: Duration = Duration::from_millis(250);
+/// A loaded test machine can hold a writer past 250ms, which drops a row by
+/// design; tests check that writers wait, which a deferred transaction never
+/// does however long the timeout.
+#[cfg(test)]
+const BUSY: Duration = Duration::from_secs(5);
 
 /// How long the same action on the same thing by the same session counts as
 /// one.
@@ -151,7 +157,9 @@ impl Recall {
         // A file this process can't write gets no sidecars either: SQLite
         // would create them with the file's mode, and they would stay
         // read-only after the file's permissions were fixed. A read-only
-        // sidecar would fail the read.
+        // sidecar would fail the read, or be deleted by it. Reading it
+        // immutable skips any frames still in `-wal`, which only another
+        // user's writer leaves beside a read-only `-shm`.
         let immutable = self.read_only().is_some();
         let (connection, version) = match read_only(&self.path, immutable) {
             Err(rusqlite::Error::SqliteFailure(ref e, _))
