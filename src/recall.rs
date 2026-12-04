@@ -231,8 +231,8 @@ impl Recall {
                         &format!("{key}#{ts}"),
                     )?;
                 }
-                // Who merged or toggled draft, dated by the transition when
-                // this reading found one.
+                // Who merged or toggled draft, dated by the provider, else by
+                // the transition when this reading found one.
                 let moved = |to: &dyn Fn(&Event) -> bool| {
                     events
                         .iter()
@@ -240,7 +240,10 @@ impl Recall {
                         .map(|e| e.at)
                 };
                 if let Some(by) = &sighting.by.merged {
-                    let at = moved(&|e| e.to == "merged");
+                    let at = sighting
+                        .by
+                        .merged_at
+                        .or_else(|| moved(&|e| e.to == "merged"));
                     actor(tx, &key, at, by, "merged", &format!("{key}#merged"))?;
                 }
                 if let Some(by) = &sighting.by.draft {
@@ -251,7 +254,10 @@ impl Recall {
                         } => "drafted",
                         _ => "readied",
                     };
-                    let at = moved(&|e| e.to == "draft" || e.from == "draft");
+                    let at = sighting
+                        .by
+                        .draft_at
+                        .or_else(|| moved(&|e| e.to == "draft" || e.from == "draft"));
                     actor(tx, &key, at, by, what, &format!("{key}#draft:{by}"))?;
                 }
             }
@@ -1779,6 +1785,34 @@ mod tests {
             })
             .unwrap();
         assert_eq!(hits[0].last_activity, "2024-04-29T10:00:00Z");
+    }
+
+    #[test]
+    fn a_merge_and_a_draft_toggle_are_dated_when_the_provider_says() {
+        let (_dir, recall) = scratch();
+        let merged_at: DateTime<Utc> = "2026-11-30T03:43:00Z".parse().unwrap();
+        let mut read = sighting("Merged", State::Merged);
+        read.by.merged = Some("@alice".into());
+        read.by.merged_at = Some(merged_at);
+        // A first reading, long after the merge.
+        recall.readings(Utc::now(), &[(pr(1), read)], &[]);
+        let drafted_at: DateTime<Utc> = "2026-11-29T01:00:00Z".parse().unwrap();
+        let mut drafted = sighting("Draft", State::Draft);
+        drafted.by.draft = Some("@bob".into());
+        drafted.by.draft_at = Some(drafted_at);
+        recall.readings(Utc::now(), &[(pr(2), drafted)], &[]);
+        let last = |who: &str| {
+            recall
+                .search(&Query {
+                    who: Some(who.into()),
+                    ..query(&[])
+                })
+                .unwrap()[0]
+                .last_activity
+                .clone()
+        };
+        assert_eq!(last("alice"), stamp(merged_at));
+        assert_eq!(last("bob"), stamp(drafted_at));
     }
 
     #[test]

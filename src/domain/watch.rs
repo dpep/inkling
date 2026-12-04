@@ -310,8 +310,13 @@ pub struct Actors {
     pub approved: Vec<String>,
     /// Who last marked it ready or converted it to draft.
     pub draft: Option<String>,
+    /// When `draft` made that toggle, as the provider dates it.
+    pub draft_at: Option<DateTime<Utc>>,
     /// Who merged it.
     pub merged: Option<String>,
+    /// When it merged, as the provider dates it: a first reading can come
+    /// long after.
+    pub merged_at: Option<DateTime<Utc>>,
     /// Slack user id → the name a push says, for whoever a reading met.
     pub names: BTreeMap<String, String>,
     /// The GitHub `@login` the credentials belong to, spelled as a pull

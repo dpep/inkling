@@ -216,7 +216,7 @@ fn build_query(references: &[Reference]) -> String {
             continue;
         };
         query.push_str(&format!(
-            r#" r{i}: repository(owner: {}, name: {}) {{ pullRequest(number: {number}) {{ isDraft state reviewDecision mergedBy {{ __typename login }} title headRefName headRepository {{ nameWithOwner }} author {{ login ... on User {{ name }} }} latestReviews(first: 20) {{ nodes {{ state author {{ __typename login }} }} }} comments(last: {PAGE}) {{ totalCount nodes {{ id createdAt author {{ __typename login }} }} }} reviews(last: {PAGE}) {{ totalCount nodes {{ id state submittedAt body author {{ __typename login }} comments {{ totalCount }} }} }} timelineItems(last: 1, itemTypes: [READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT]) {{ nodes {{ ... on ReadyForReviewEvent {{ actor {{ __typename login }} }} ... on ConvertToDraftEvent {{ actor {{ __typename login }} }} }} }} commits(last: 1) {{ nodes {{ commit {{ statusCheckRollup {{ state contexts(first: 100) {{ totalCount nodes {{ __typename ... on CheckRun {{ name conclusion databaseId checkSuite {{ app {{ slug }} workflowRun {{ event workflow {{ name }} }} }} }} ... on StatusContext {{ context state }} }} }} }} }} }} }} }} }}"#,
+            r#" r{i}: repository(owner: {}, name: {}) {{ pullRequest(number: {number}) {{ isDraft state reviewDecision mergedAt mergedBy {{ __typename login }} title headRefName headRepository {{ nameWithOwner }} author {{ login ... on User {{ name }} }} latestReviews(first: 20) {{ nodes {{ state author {{ __typename login }} }} }} comments(last: {PAGE}) {{ totalCount nodes {{ id createdAt author {{ __typename login }} }} }} reviews(last: {PAGE}) {{ totalCount nodes {{ id state submittedAt body author {{ __typename login }} comments {{ totalCount }} }} }} timelineItems(last: 1, itemTypes: [READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT]) {{ nodes {{ ... on ReadyForReviewEvent {{ createdAt actor {{ __typename login }} }} ... on ConvertToDraftEvent {{ createdAt actor {{ __typename login }} }} }} }} commits(last: 1) {{ nodes {{ commit {{ statusCheckRollup {{ state contexts(first: 100) {{ totalCount nodes {{ __typename ... on CheckRun {{ name conclusion databaseId checkSuite {{ app {{ slug }} workflowRun {{ event workflow {{ name }} }} }} }} ... on StatusContext {{ context state }} }} }} }} }} }} }} }} }}"#,
             quote(owner),
             quote(repo),
         ));
@@ -450,6 +450,8 @@ struct PullRequest {
     review_decision: Option<String>,
     #[serde(default, rename = "mergedBy")]
     merged_by: Option<Reviewer>,
+    #[serde(default, rename = "mergedAt")]
+    merged_at: Option<DateTime<Utc>>,
     #[serde(default)]
     author: Option<Author>,
     #[serde(default)]
@@ -485,6 +487,8 @@ struct Toggle {
     /// Null for a deleted account.
     #[serde(default)]
     actor: Option<Reviewer>,
+    #[serde(default, rename = "createdAt")]
+    created_at: Option<DateTime<Utc>>,
 }
 
 /// Each reviewer's latest review, which is the one that stands.
@@ -870,17 +874,20 @@ impl PullRequest {
             .filter_map(|review| review.author.as_ref())
             .map(Reviewer::display)
             .collect();
-        let draft = self
+        let toggle = self
             .draft_toggles
             .as_ref()
-            .and_then(|toggles| toggles.nodes.last())
+            .and_then(|toggles| toggles.nodes.last());
+        let draft = toggle
             .and_then(|toggle| toggle.actor.as_ref())
             .map(Reviewer::display);
         let merged = self.merged_by.as_ref().map(Reviewer::display);
         Actors {
             approved,
             draft,
+            draft_at: toggle.and_then(|toggle| toggle.created_at),
             merged,
+            merged_at: self.merged_at,
             ..Actors::default()
         }
     }
@@ -1672,6 +1679,29 @@ mod tests {
             .clone()
             .unwrap();
         assert_eq!(status.by.merged.as_deref(), Some("@dpep"));
+    }
+
+    #[test]
+    fn a_merge_and_a_draft_toggle_carry_when_they_happened() {
+        let json = r#"{"data":{"r0":{"pullRequest":{"isDraft":false,"state":"MERGED",
+            "reviewDecision":null,"mergedAt":"2026-11-30T03:43:12Z",
+            "mergedBy":{"__typename":"User","login":"dpep"},
+            "timelineItems":{"nodes":[{"__typename":"ReadyForReviewEvent",
+            "createdAt":"2026-11-29T22:10:00Z","actor":{"__typename":"User","login":"dpep"}}]}}}}}"#;
+        let status = interpret(&[pr("inkling", 33)], &parse(json))[0]
+            .1
+            .clone()
+            .unwrap();
+        let at = |s: &str| Some(s.parse::<DateTime<Utc>>().unwrap());
+        assert_eq!(status.by.merged_at, at("2026-11-30T03:43:12Z"));
+        assert_eq!(status.by.draft_at, at("2026-11-29T22:10:00Z"));
+        for field in [
+            "mergedAt",
+            "ReadyForReviewEvent { createdAt",
+            "ConvertToDraftEvent { createdAt",
+        ] {
+            assert!(build_query(&[pr("inkling", 33)]).contains(field), "{field}");
+        }
     }
 
     #[test]
