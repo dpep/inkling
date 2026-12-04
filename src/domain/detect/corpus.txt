@@ -1,47 +1,47 @@
 (cd repo && git push)
 >>>>>
-# wrong: a push the shell runs
-nothing
+touched github.com/o/r#99 <git push>
+pushed o/r:main
 =====
 (git push)
 >>>>>
-# wrong: a push the shell runs
-nothing
+touched github.com/o/r#99 <git push>
+pushed o/r:main
 =====
 out=$(git push)
 >>>>>
-# wrong: a push the shell runs
-nothing
+touched github.com/o/r#99 <git push>
+pushed o/r:main
 =====
 x=`git push`
 >>>>>
-# wrong: a push the shell runs
-nothing
+touched github.com/o/r#99 <git push>
+pushed o/r:main
 =====
 echo "$(git push)"
 >>>>>
-# wrong: a push the shell runs
-nothing
+touched github.com/o/r#99 <git push>
+pushed o/r:main
 =====
 bash -lc 'cd repo && git push'
 >>>>>
-# wrong: a push the shell runs
-nothing
+touched github.com/o/r#99 <git push>
+pushed o/r:main
 =====
 sh -c 'git push'
 >>>>>
-# wrong: a push the shell runs
-nothing
+touched github.com/o/r#99 <git push>
+pushed o/r:main
 =====
 bash -c "git push origin main"
 >>>>>
-# wrong: a push the shell runs
-nothing
+touched github.com/o/r#99 <git push>
+pushed o/r:main
 =====
 git push -u origin feat # it's ready
 >>>>>
-# wrong: a push the shell runs
-nothing
+touched github.com/o/r#99 <git push>
+pushed o/r:main
 =====
 (gh pr merge 7 --squash -R o/r)
 -----
@@ -159,8 +159,8 @@ nothing
 =====
 \git push
 >>>>>
-# wrong: a transparent wrapper
-nothing
+touched github.com/o/r#99 <git push>
+pushed o/r:main
 =====
 sudo git push
 >>>>>
@@ -370,8 +370,8 @@ pushed o/r:main
 =====
 (cd repo; git push)
 >>>>>
-# wrong: a push the shell runs
-nothing
+touched github.com/o/r#99 <git push>
+pushed o/r:main
 =====
 out=$(git push 2>&1)
 >>>>>
@@ -422,8 +422,8 @@ pushed o/r:main
 git \
   push origin main
 >>>>>
-# wrong: a push the shell runs
-nothing
+touched github.com/o/r#99 <git push>
+pushed o/r:main
 =====
 git --git-dir=/x/.git push
 >>>>>
@@ -1005,13 +1005,15 @@ pushed o/r:main
 =====
 git push # it's done
 >>>>>
-# wrong: a push the shell runs
-nothing
+touched github.com/o/r#99 <git push>
+pushed o/r:main
 =====
 git push    # don't
 gh pr view https://github.com/o/r/pull/7
 >>>>>
 touched github.com/o/r#7 <gh pr view>
+touched github.com/o/r#99 <git push>
+pushed o/r:main
 =====
 make test && git push || echo "push failed; it's ok"
 >>>>>
@@ -1020,8 +1022,8 @@ pushed o/r:main
 =====
 echo x | tee >(git push)
 >>>>>
-# gap: process substitution
-nothing
+touched github.com/o/r#99 <git push>
+pushed o/r:main
 =====
 [ -n "$X" ] && git push
 >>>>>

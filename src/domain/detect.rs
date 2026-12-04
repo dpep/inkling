@@ -10,6 +10,7 @@ use crate::domain::watch::{Axis, Head, Receipt};
 use iriq::Extractor;
 
 pub(crate) mod shell;
+use shell::Word;
 
 #[cfg(test)]
 mod corpus;
@@ -712,9 +713,9 @@ impl Pushed {
 /// Whether a command runs `git push`, however `git` was pointed at a repo.
 fn is_push(command: &str) -> bool {
     might_push(command)
-        && shell::command_starts(command)
+        && shell::commands(command)
             .into_iter()
-            .any(|at| runs_push(&command[at..]))
+            .any(|range| runs_push(&command[range]))
 }
 
 /// The gate's half of `is_push`: substrings only.
@@ -726,23 +727,27 @@ fn might_push(command: &str) -> bool {
             .any(|word| word == "push")
 }
 
-/// Whether the simple command at the start of `at` is `git … push`, past
-/// git's global options.
-fn runs_push(at: &str) -> bool {
-    let Some(words) = words(at) else {
+/// Whether a simple command is `git … push`, past git's global options.
+fn runs_push(command: &str) -> bool {
+    let Some(words) = shell::words(command) else {
         return false;
     };
-    let mut words = words.iter().map(String::as_str);
-    if words.next().and_then(|git| git.rsplit('/').next()) != Some("git") {
+    let mut words = words.iter().map(Word::literal);
+    if words
+        .next()
+        .flatten()
+        .and_then(|git| git.rsplit('/').next())
+        != Some("git")
+    {
         return false;
     }
     while let Some(word) = words.next() {
         match word {
-            "-C" | "-c" => {
+            Some("-C" | "-c") => {
                 words.next();
             }
-            option if option.starts_with('-') => {}
-            subcommand => return subcommand == "push",
+            Some(option) if option.starts_with('-') => {}
+            subcommand => return subcommand == Some("push"),
         }
     }
     false
