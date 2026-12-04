@@ -361,9 +361,20 @@ pub fn touched(command: &str, output: &str, hosts: &[String]) -> Vec<(Reference,
             }
         }
         Some((Why::View, _)) | None => {}
-        Some((why, _)) => {
+        // Output is only seen, unless the verb named no pull request and the
+        // output names one: the one it acted on, as `gh pr comment` prints.
+        Some((why, words)) => {
+            let bare = words.iter().all(|word| word.literal().is_some())
+                && arguments(words)
+                    .split_whitespace()
+                    .all(|word| word.starts_with('-'));
+            let acted_on = bare.then(|| created(command, output, hosts)).flatten();
             for reference in detect(output, hosts) {
-                add(reference, *why);
+                let why = match acted_on == Some(reference.clone()) {
+                    true => *why,
+                    false => Why::View,
+                };
+                add(reference, why);
             }
         }
     }

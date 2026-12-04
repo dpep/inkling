@@ -583,43 +583,43 @@ touched github.com/o/r#7 <gh pr view>
 if gh pr checks https://github.com/o/r/pull/7; then gh pr merge https://github.com/o/r/pull/7 --squash; fi
 >>>>>
 touched github.com/o/r#7 <gh pr merge>
-touched github.com/o/r#99 <gh pr checks>
+touched github.com/o/r#99 <gh pr view>
 acted State github.com/o/r#7
 =====
 gh pr merge https://github.com/o/r/pull/7 --squash --delete-branch
 >>>>>
 touched github.com/o/r#7 <gh pr merge>
-touched github.com/o/r#99 <gh pr merge>
+touched github.com/o/r#99 <gh pr view>
 acted State github.com/o/r#7
 =====
 gh pr merge 7 --squash -R o/r
 >>>>>
 touched github.com/o/r#7 <gh pr merge>
-touched github.com/o/r#99 <gh pr merge>
+touched github.com/o/r#99 <gh pr view>
 acted State #7 in Some("o/r")
 =====
 (gh pr merge 7 --squash -R o/r)
 >>>>>
 touched github.com/o/r#7 <gh pr merge>
-touched github.com/o/r#99 <gh pr merge>
+touched github.com/o/r#99 <gh pr view>
 acted State #7 in Some("o/r")
 =====
 gh pr merge 7 -R o/r)
 >>>>>
 touched github.com/o/r#7 <gh pr merge>
-touched github.com/o/r#99 <gh pr merge>
+touched github.com/o/r#99 <gh pr view>
 acted State #7 in Some("o/r")
 =====
 gh pr merge --repo o/r 7
 >>>>>
 touched github.com/o/r#7 <gh pr merge>
-touched github.com/o/r#99 <gh pr merge>
+touched github.com/o/r#99 <gh pr view>
 acted State #7 in Some("o/r")
 =====
 gh pr merge --repo=o/r 7
 >>>>>
 touched github.com/o/r#7 <gh pr merge>
-touched github.com/o/r#99 <gh pr merge>
+touched github.com/o/r#99 <gh pr view>
 acted State #7 in Some("o/r")
 =====
 gh pr view 7 -R o/r --json state
@@ -633,50 +633,50 @@ touched github.com/o/r#7 <gh pr view>
 gh pr comment 7 -R o/r --body "see #8"
 >>>>>
 touched github.com/o/r#7 <gh pr comment>
-touched github.com/o/r#99 <gh pr comment>
+touched github.com/o/r#99 <gh pr view>
 said github.com/o/r#7 title=None text="see #8"
 =====
 gh pr comment 7 --repo o/r -b "fixes 9"
 >>>>>
 touched github.com/o/r#7 <gh pr comment>
-touched github.com/o/r#99 <gh pr comment>
+touched github.com/o/r#99 <gh pr view>
 said github.com/o/r#7 title=None text="fixes 9"
 =====
 gh pr comment https://github.com/o/r/pull/7 --body "lgtm"
 >>>>>
 touched github.com/o/r#7 <gh pr comment>
-touched github.com/o/r#99 <gh pr comment>
+touched github.com/o/r#99 <gh pr view>
 said github.com/o/r#7 title=None text="lgtm"
 =====
 gh pr review 7 -R o/r --approve
 >>>>>
 touched github.com/o/r#7 <gh pr review --approve>
-touched github.com/o/r#99 <gh pr review --approve>
+touched github.com/o/r#99 <gh pr view>
 acted State #7 in Some("o/r")
 =====
 gh pr review 7 -R o/r --approve --body "ok"
 >>>>>
 touched github.com/o/r#7 <gh pr review --approve>
-touched github.com/o/r#99 <gh pr review --approve>
+touched github.com/o/r#99 <gh pr view>
 acted State #7 in Some("o/r")
 said github.com/o/r#7 title=None text="ok"
 =====
 gh pr review 7 -R o/r -a
 >>>>>
 touched github.com/o/r#7 <gh pr review --approve>
-touched github.com/o/r#99 <gh pr review --approve>
+touched github.com/o/r#99 <gh pr view>
 acted State #7 in Some("o/r")
 =====
 gh pr review 7 -R o/r --comment -b "x"
 >>>>>
 touched github.com/o/r#7 <gh pr review --comment>
-touched github.com/o/r#99 <gh pr review --comment>
+touched github.com/o/r#99 <gh pr view>
 said github.com/o/r#7 title=None text="x"
 =====
 gh pr review 7 -R o/r --request-changes -b "x"
 >>>>>
 touched github.com/o/r#7 <gh pr review --request-changes>
-touched github.com/o/r#99 <gh pr review --request-changes>
+touched github.com/o/r#99 <gh pr view>
 acted State #7 in Some("o/r")
 said github.com/o/r#7 title=None text="x"
 =====
@@ -687,7 +687,7 @@ nothing
 gh pr review https://github.com/o/r/pull/7 --approve
 >>>>>
 touched github.com/o/r#7 <gh pr review --approve>
-touched github.com/o/r#99 <gh pr review --approve>
+touched github.com/o/r#99 <gh pr view>
 acted State github.com/o/r#7
 =====
 gh pr review https://github.com/o/r/pull/7
@@ -697,7 +697,7 @@ nothing
 gh pr checks 7 --repo o/r --watch
 >>>>>
 touched github.com/o/r#7 <gh pr checks>
-touched github.com/o/r#99 <gh pr checks>
+touched github.com/o/r#99 <gh pr view>
 =====
 gh pr view 7 -R ghe.corp/o/r
 >>>>>
@@ -727,12 +727,12 @@ not worth reading
 gh pr edit 7 -R o/r --add-label x
 >>>>>
 touched github.com/o/r#7 <gh pr edit>
-touched github.com/o/r#99 <gh pr edit>
+touched github.com/o/r#99 <gh pr view>
 =====
 gh pr ready 7 -R o/r
 >>>>>
 touched github.com/o/r#7 <gh pr ready>
-touched github.com/o/r#99 <gh pr ready>
+touched github.com/o/r#99 <gh pr view>
 acted State #7 in Some("o/r")
 =====
 gh pr view feat -R o/r
@@ -755,7 +755,7 @@ touched github.com/o/r#7 <gh pr view>
 bash -c 'gh pr merge 7 -R o/r'
 >>>>>
 touched github.com/o/r#7 <gh pr merge>
-touched github.com/o/r#99 <gh pr merge>
+touched github.com/o/r#99 <gh pr view>
 acted State #7 in Some("o/r")
 =====
 echo 'gh pr view https://github.com/o/r/pull/7'
@@ -780,7 +780,7 @@ gh pr view https://github.com/o/r/pull/8
 EOF
 >>>>>
 touched github.com/o/r#7 <gh pr comment>
-touched github.com/o/r#99 <gh pr comment>
+touched github.com/o/r#99 <gh pr view>
 =====
 acli jira workitem view ABC-12
 >>>>>
@@ -815,7 +815,7 @@ touched github.com/o/r#7 <gh pr view>
 gh pr merge 7 -R o/r --auto
 >>>>>
 touched github.com/o/r#7 <gh pr merge --auto>
-touched github.com/o/r#99 <gh pr merge --auto>
+touched github.com/o/r#99 <gh pr view>
 =====
 for p in 1 2; do gh pr view https://github.com/o/r/pull/7; done
 >>>>>
@@ -824,7 +824,7 @@ touched github.com/o/r#7 <gh pr view>
 while true; do gh pr checks https://github.com/o/r/pull/7 && break; sleep 5; done
 >>>>>
 touched github.com/o/r#7 <gh pr checks>
-touched github.com/o/r#99 <gh pr checks>
+touched github.com/o/r#99 <gh pr view>
 =====
 case x in a) gh pr view https://github.com/o/r/pull/7;; esac
 >>>>>
@@ -875,14 +875,14 @@ gh pr merge 7 --squash \
   --delete-branch -R o/r
 >>>>>
 touched github.com/o/r#7 <gh pr merge>
-touched github.com/o/r#99 <gh pr merge>
+touched github.com/o/r#99 <gh pr view>
 acted State #7 in Some("o/r")
 =====
 gh pr merge https://github.com/o/r/pull/7 \
   --squash --delete-branch
 >>>>>
 touched github.com/o/r#7 <gh pr merge>
-touched github.com/o/r#99 <gh pr merge>
+touched github.com/o/r#99 <gh pr view>
 acted State github.com/o/r#7
 =====
 gh pr view \
@@ -901,7 +901,7 @@ touched github.com/o/r#7 <gh pr view>
 gh pr merge --squash 7 -R o/r
 >>>>>
 # wrong: the number past a flag's value
-touched github.com/o/r#99 <gh pr merge>
+touched github.com/o/r#99 <gh pr view>
 acted State #7 in Some("o/r")
 =====
 gh pr view 7 -R O/R
@@ -1365,7 +1365,7 @@ said github.com/o/r#5 title=None text="hi there"
 bash -c "gh pr comment https://github.com/o/r/pull/5 --body \"a; git push\""
 >>>>>
 touched github.com/o/r#5 <gh pr comment>
-touched github.com/o/r#99 <gh pr comment>
+touched github.com/o/r#99 <gh pr view>
 said github.com/o/r#5 title=None text="a; git push"
 =====
 bash -c "gh pr comment https://github.com/o/r/pull/5 --body \"cost \\\$5\""
@@ -1421,3 +1421,51 @@ gh pr ready https://github.com/o/r/pull/5 && gh pr merge https://github.com/o/r/
 touched github.com/o/r#5 <gh pr merge>
 acted State github.com/o/r#5
 acted State github.com/o/r#5
+=====
+cat log.txt; gh pr merge 5 -R o/r
+-----
+see https://github.com/o/r/pull/31
+>>>>>
+touched github.com/o/r#5 <gh pr merge>
+touched github.com/o/r#31 <gh pr view>
+acted State #5 in Some("o/r")
+=====
+gh pr merge https://github.com/o/r/pull/10 --squash && gh pr list --json url
+-----
+https://github.com/o/r/pull/11
+https://github.com/o/r/pull/12
+https://github.com/o/r/pull/13
+>>>>>
+touched github.com/o/r#10 <gh pr merge>
+touched github.com/o/r#11 <gh pr view>
+touched github.com/o/r#12 <gh pr view>
+touched github.com/o/r#13 <gh pr view>
+acted State github.com/o/r#10
+=====
+gh pr comment --body "lgtm"
+-----
+https://github.com/o/r/pull/5#issuecomment-1
+>>>>>
+touched github.com/o/r#5 <gh pr comment>
+=====
+gh pr merge --squash
+-----
+https://github.com/o/r/pull/5
+>>>>>
+touched github.com/o/r#5 <gh pr merge>
+acted State branch current in None
+=====
+cat log.txt; gh pr merge --squash
+-----
+https://github.com/o/r/pull/31
+https://github.com/o/r/pull/32
+>>>>>
+touched github.com/o/r#31 <gh pr view>
+touched github.com/o/r#32 <gh pr view>
+acted State branch current in None
+=====
+gh pr merge "$url"
+-----
+https://github.com/o/r/pull/31
+>>>>>
+touched github.com/o/r#31 <gh pr view>
