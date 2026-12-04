@@ -473,22 +473,35 @@ pub(crate) fn run(command: &str, verb: &str) -> Option<Vec<Word>> {
     })
 }
 
-/// What a pull request command's arguments, `words`, link, up to its first
-/// body or title. Prose is not a target: a description or comment that links
-/// other pull requests says nothing about which one this command touched.
-/// Likewise `gh pr view`'s output is skipped by the caller, since it prints
-/// the body.
+/// What a pull request command's arguments, `words`, link, past every body,
+/// title or subject and its value. Prose is not a target: a description or
+/// comment that links other pull requests says nothing about which one this
+/// command touched. Likewise `gh pr view`'s output is skipped by the caller,
+/// since it prints the body.
 fn arguments(words: &[Word]) -> String {
-    let prose = |word: &str| {
-        matches!(word, "-b" | "-t") || word.starts_with("--body") || word.starts_with("--title")
-    };
-    let named: Vec<&str> = words
-        .iter()
-        .map(|word| word.literal().unwrap_or(""))
-        .take_while(|word| !prose(word))
-        .collect();
+    let mut named = Vec::new();
+    let mut words = words.iter().map(|word| word.literal().unwrap_or(""));
+    while let Some(word) = words.next() {
+        let flag = word.split_once('=').map_or(word, |(flag, _)| flag);
+        if !PROSE.contains(&flag) {
+            named.push(word);
+        } else if flag == word {
+            words.next();
+        }
+    }
     named.join(" ")
 }
+
+/// The `gh pr` flags whose value is prose, or the file it is read from.
+const PROSE: [&str; 7] = [
+    "-b",
+    "--body",
+    "-F",
+    "--body-file",
+    "-t",
+    "--title",
+    "--subject",
+];
 
 /// How a command named the pull request or issue it acted on.
 #[derive(Debug, Clone, PartialEq, Eq)]

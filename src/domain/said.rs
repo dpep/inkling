@@ -6,8 +6,8 @@
 //! the command the session ran, never from what a command printed.
 //!
 //! Kept apart from `detect`, which decides what to watch, on purpose: a link
-//! in a description must never start a watch (`detect::arguments` stops at
-//! the first body or title), and nothing here feeds back into that.
+//! in a description must never start a watch (`detect::arguments` skips
+//! every body, title and subject), and nothing here feeds back into that.
 
 use crate::domain::detect::shell::Word;
 use crate::domain::detect::{self, run};
@@ -130,6 +130,10 @@ fn named(
             continue;
         };
         if std::mem::take(&mut skip) {
+            continue;
+        }
+        let flag = word.split_once('=').map_or(word, |(flag, _)| flag);
+        if flag != word && (carries.contains(&flag) || flag == "--body-file") {
             continue;
         }
         if carries.contains(&word) || word == "-F" || word == "--body-file" {

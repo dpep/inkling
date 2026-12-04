@@ -35,6 +35,9 @@
   as before.
 - **Works behind a TLS-intercepting proxy.** GitHub requests trust the OS's certificate store
   (and `SSL_CERT_FILE` on Linux), as `gh` does, instead of only ureq's built-in Mozilla roots.
+- **A link in a merge's subject starts no watch.** `gh pr merge 5 --subject "Revert <url>"` watches
+  #5, not the pull request it reverts, as a link in a `--body` or `--title` already didn't. A pull
+  request named after a body (`gh pr comment --body "…" <url>`) is watched.
 
 ## 0.4.2 — 2026-11-20
 
