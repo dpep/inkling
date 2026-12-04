@@ -13,6 +13,9 @@
   as readings and the `post-tool` hook run.
 - **A pull request a session reviews is watched**: `gh pr review --approve|--request-changes|--comment`
   with the pull request's URL, as `gh pr comment` already was. Needs the `post-tool` hook.
+- **A pull request named by number and `--repo` is watched**: `gh pr view 33 --repo you/repo`,
+  `gh pr comment -R github.com/you/repo 33 …`, as a URL always was, when the number is the first
+  argument. A bare number with no `--repo` still isn't. Needs the `post-tool` hook.
 - **`inkling status` shows the recall index**: items, what sessions wrote, since when, size and
   when it was last written, or why it can't be written.
 - **Works behind a TLS-intercepting proxy.** GitHub requests trust the OS's certificate store

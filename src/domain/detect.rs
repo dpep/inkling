@@ -288,6 +288,12 @@ pub fn touched(command: &str, output: &str, hosts: &[String]) -> Vec<(Reference,
         for reference in detect(arguments(&command[*at..], verb), hosts) {
             add(reference, why);
         }
+        if *verb != "gh pr create"
+            && let Some(words) = words(&command[*at + verb.len()..])
+            && let Some(reference) = numbered(words.iter().map(String::as_str), hosts)
+        {
+            add(reference, why);
+        }
     }
     // The output is the whole line's, read for the first verb only: once
     // `gh pr view` has printed a body, every URL after it is prose.
@@ -334,6 +340,35 @@ pub fn touched(command: &str, output: &str, hosts: &[String]) -> Vec<(Reference,
         }
     }
     found
+}
+
+/// The pull request a `gh pr` verb's arguments name by number in the
+/// repository `--repo` gives: `33 --repo o/r`, `-R o/r 33`. Only the first
+/// argument once `--repo` is set aside counts, so no flag's value is read as
+/// the number. A `--repo` without a host means github.com, as gh reads it,
+/// when github.com is a configured host.
+pub(crate) fn numbered<'a>(
+    words: impl IntoIterator<Item = &'a str>,
+    hosts: &[String],
+) -> Option<Reference> {
+    let (mut repo, mut first) = (None, None);
+    let mut words = words.into_iter();
+    while let Some(word) = words.next() {
+        match word.split_once('=') {
+            Some(("--repo", value)) => repo = repo.or(Some(value)),
+            _ if REPO.contains(&word) => repo = repo.or(words.next()),
+            _ => first = first.or(Some(word)),
+        }
+    }
+    let number = first?.trim_start_matches('#').parse().ok()?;
+    let (host, owner, name) = match repo?.split('/').collect::<Vec<_>>().as_slice() {
+        [owner, name] => ("github.com", *owner, *name),
+        [host, owner, name] => (*host, *owner, *name),
+        _ => return None,
+    };
+    let host = hosts.iter().find(|h| h.eq_ignore_ascii_case(host))?;
+    (!owner.is_empty() && !name.is_empty())
+        .then(|| Reference::pull_request(&host.to_lowercase(), owner, name, number))
 }
 
 /// Why a pull request command is noticed: its verb, or for `gh pr review`
@@ -1375,6 +1410,41 @@ mod touched_tests {
         .map(|(_, why)| why)
         .collect();
         assert_eq!(why, ["gh pr checks"]);
+    }
+
+    #[test]
+    fn a_number_counts_where_the_command_names_its_repository() {
+        for (command, expected) in [
+            (
+                "gh pr view 33 --repo dpep/inkling",
+                vec!["github.com/dpep/inkling#33"],
+            ),
+            (
+                "gh pr view -R dpep/inkling 33",
+                vec!["github.com/dpep/inkling#33"],
+            ),
+            (
+                "gh pr view --repo=dpep/inkling #33",
+                vec!["github.com/dpep/inkling#33"],
+            ),
+            (
+                "gh pr checks 3 --repo github.com/dpep/inkling",
+                vec!["github.com/dpep/inkling#3"],
+            ),
+            (
+                "gh pr comment 32 --repo o/r --body x",
+                vec!["github.com/o/r#32"],
+            ),
+            // Which repository is the checkout's, which nothing here reads.
+            ("gh pr view 33", vec![]),
+            // Only the first argument is the pull request: `--web` might
+            // take a value for all a list of flags would know.
+            ("gh pr view --web 33 --repo dpep/inkling", vec![]),
+            ("gh pr view 33 --repo ghe.example.com/dpep/inkling", vec![]),
+            ("gh pr view 33 --repo inkling", vec![]),
+        ] {
+            assert_eq!(names(command, ""), expected, "{command}");
+        }
     }
 
     #[test]

@@ -128,7 +128,14 @@ fn named(
     if write.verb.starts_with("acli") {
         return plain.iter().find_map(|word| detect::parse_jira(word));
     }
-    detect::detect(&plain.join(" "), hosts).into_iter().next()
+    detect::detect(&plain.join(" "), hosts)
+        .into_iter()
+        .next()
+        .or_else(|| {
+            // A word only the shell knows is no number.
+            let words = words.iter().map(|word| word.as_deref().unwrap_or("$"));
+            detect::numbered(words, hosts)
+        })
 }
 
 /// The value of the first of `flags` given, as `--flag value` or
@@ -381,6 +388,17 @@ mod tests {
     fn a_comment_on_a_bare_number_is_not_tied_to_anything() {
         let said = said(r#"gh pr comment 7 --body "lgtm""#, None, &hosts());
         assert!(said.is_empty());
+    }
+
+    #[test]
+    fn a_comment_on_a_number_in_a_named_repository_is_tied_to_it() {
+        let said = said(
+            r#"gh pr comment 7 --repo dpep/inkling --body "lgtm""#,
+            None,
+            &hosts(),
+        );
+        assert_eq!(said.len(), 1);
+        assert_eq!(said[0].reference, pr(7));
     }
 
     #[test]

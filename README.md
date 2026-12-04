@@ -357,7 +357,10 @@ It is deliberately narrow: being wrong means a session told about something nobo
 
 - `gh pr create|view|checks|ready|merge|edit|comment|review`: the pull request named in the
   command's own arguments, up to any `--body` or `--title`, plus the URL `gh pr create` prints. A
-  pull request linked from a description or a comment doesn't count.
+  URL counts, and so does a number given first with its repository: `gh pr view 33 --repo
+  you/repo` or `-R github.com/you/repo 33`. A bare `gh pr view 33` doesn't, since which
+  repository gh means depends on the checkout. A pull request linked from a description or a
+  comment doesn't count.
 - `gh pr list` is not read at all: it names everybody's.
 - `acli jira workitem`: a Jira key only where it is an argument. Never a key-shaped word in
   output, where `UTF-8`, `SHA-256` and `CVE-2024` all qualify.

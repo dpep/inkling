@@ -1412,8 +1412,8 @@ a description still never starts a watch. The body is read back from inline
 quotes and from the one heredoc form agents write bodies with,
 `--body "$(cat <<'EOF' … EOF)"`. A variable, `--body-file` or any other
 substitution is skipped rather than read. A comment on a pull request named only
-by number is skipped too, for the reason in [A pull request named by
-number](#not-built-and-what-would-change-that).
+by a bare number, with no `--repo`, is skipped too, for the reason in [A
+pull request named by a bare number](#not-built-and-what-would-change-that).
 
 **Smaller decisions.**
 
@@ -1478,13 +1478,15 @@ number](#not-built-and-what-would-change-that).
   `inkling logs -g transition` records every one with its reference, its
   sequence number and the size of its audience. If that turns out not to be
   enough when something goes wrong, the flag is one line.
-- **A pull request named by number.** Built for `git push` (above).
-  `gh pr view 7 --repo owner/repo` with no URL anywhere still leaves the hook
-  with a number and a repo but no reference it is willing to build. It could
-  — `--repo owner/repo` plus a number is complete — but `gh pr checks 7` in a
-  repository with a tracked upstream is not, and resolving it means asking.
-  What would change this: reports of a `gh pr` command that should
-  have watched something and didn't.
+- **A pull request named by a bare number.** `gh pr view 7 --repo
+  owner/repo` is complete and counts, for watching and for recall, when the
+  number is the first argument once `--repo` is set aside; a later one could
+  be any flag's value. A host-less `--repo` means github.com, as gh reads it.
+  `gh pr checks 7` alone is not complete: gh picks the repository from the
+  checkout's remotes, preferring a tracked upstream or `gh repo set-default`,
+  and git's `origin` is not that answer. Resolving it means asking gh, a
+  subprocess on every such call. What would change this: reports of a bare
+  `gh pr` number that should have watched something and didn't.
 - **Tools other than Bash and the Slack send tool.** An Edit that writes a PR
   number, an MCP call to GitHub. The Slack send tool was the second one that
   earned it (above); the gate is still a string comparison per tool.
