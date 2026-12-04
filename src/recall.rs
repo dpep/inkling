@@ -123,7 +123,7 @@ impl Recall {
     /// Open for writing, creating the file `0600` the first time: it holds
     /// what a session wrote, which is nobody else's business.
     fn open(&self) -> Result<Connection, String> {
-        if !self.path.exists() {
+        if !self.existing()? {
             if let Some(dir) = self.path.parent() {
                 std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
             }
@@ -145,7 +145,7 @@ impl Recall {
     /// are written against this build's columns and a quiet poll may not
     /// write for hours.
     fn open_read(&self) -> Result<Option<Connection>, String> {
-        if !self.path.exists() {
+        if !self.existing()? {
             return Ok(None);
         }
         // A file this process can't write gets no sidecars either: SQLite
@@ -441,6 +441,19 @@ impl Recall {
             // Somebody else is writing it, so it can be written.
             Err(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) => None,
             Err(e) => Some(e.to_string()),
+        }
+    }
+
+    /// Whether the index exists, refusing something there that isn't a file:
+    /// opening a FIFO would wait forever.
+    fn existing(&self) -> Result<bool, String> {
+        match std::fs::metadata(&self.path) {
+            Ok(m) if m.is_file() => Ok(true),
+            Ok(_) => Err(format!(
+                "the recall index {} isn't a regular file; move it aside",
+                self.path.display()
+            )),
+            Err(_) => Ok(false),
         }
     }
 
@@ -2218,6 +2231,30 @@ mod tests {
         let found = recall.search(&query(&["frozen"]));
         mode(0o700).unwrap();
         assert_eq!(found.unwrap().len(), 1);
+    }
+
+    #[test]
+    fn something_other_than_a_file_at_the_path_is_refused_not_waited_on() {
+        let (_dir, recall) = scratch();
+        let made = std::process::Command::new("mkfifo")
+            .arg(recall.path())
+            .status()
+            .unwrap();
+        assert!(made.success());
+        // Opening a FIFO blocks until a writer comes, which none will.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let path = recall.path().to_path_buf();
+        std::thread::spawn(move || {
+            let recall = Recall::new(path);
+            recall.readings(Utc::now(), &[(pr(1), sighting("One", State::Open))], &[]);
+            let _ = tx.send((recall.search(&query(&[])), recall.summary()));
+        });
+        let (found, summary) = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("hung on a FIFO");
+        for error in [found.unwrap_err(), summary.unwrap_err()] {
+            assert!(error.contains("isn't a regular file"), "{error}");
+        }
     }
 
     #[test]
