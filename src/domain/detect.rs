@@ -242,18 +242,28 @@ pub fn touched(command: &str, output: &str, hosts: &[String]) -> Vec<(Reference,
         }
     };
 
-    if let Some((verb, at)) = PULL_COMMANDS
+    let run: Vec<(&'static str, usize)> = PULL_COMMANDS
         .iter()
-        .find_map(|verb| run_at(command, verb).map(|at| (verb, at)))
-    {
-        for reference in detect(arguments(&command[at..], verb), hosts)
-            .into_iter()
-            .chain(detect(
-                if *verb == "gh pr view" { "" } else { output },
-                hosts,
-            ))
-        {
+        .filter_map(|verb| run_at(command, verb).map(|at| (*verb, at)))
+        .collect();
+    for (verb, at) in &run {
+        for reference in detect(arguments(&command[*at..], verb), hosts) {
             add(reference, verb);
+        }
+    }
+    // The output is the whole line's, read for the first verb only: once
+    // `gh pr view` has printed a body, every URL after it is prose.
+    match run.first() {
+        Some(("gh pr create", _)) => {
+            if let Some(reference) = created(command, output, hosts) {
+                add(reference, "gh pr create");
+            }
+        }
+        Some(("gh pr view", _)) | None => {}
+        Some((verb, _)) => {
+            for reference in detect(output, hosts) {
+                add(reference, verb);
+            }
         }
     }
     if is_push(command) {
@@ -280,6 +290,18 @@ pub fn touched(command: &str, output: &str, hosts: &[String]) -> Vec<(Reference,
         }
     }
     found
+}
+
+/// The pull request `gh pr create` made: the one URL in the output that the
+/// command doesn't name, since nothing can link a pull request before it
+/// exists. `None` unless there is exactly one.
+fn created(command: &str, output: &str, hosts: &[String]) -> Option<Reference> {
+    let named = detect(command, hosts);
+    let mut fresh = detect(output, hosts)
+        .into_iter()
+        .filter(|reference| !named.contains(reference));
+    let one = fresh.next()?;
+    fresh.next().is_none().then_some(one)
 }
 
 /// Where `verb` is run as a command, rather than quoted inside one: at the
@@ -1193,6 +1215,34 @@ mod touched_tests {
                 "https://github.com/dpep/inkling/pull/8\n"
             ),
             ["github.com/dpep/inkling#8"]
+        );
+    }
+
+    #[test]
+    fn the_pull_request_created_is_the_one_url_the_command_did_not_name() {
+        let tagged = |command: &str, output: &str| -> Vec<String> {
+            touched(command, output, &hosts())
+                .into_iter()
+                .map(|(reference, why)| format!("{reference} {why}"))
+                .collect()
+        };
+        assert_eq!(
+            tagged(
+                "gh pr view https://github.com/o/r/pull/5 --json url -q .url; gh pr create --title X --body Y",
+                "https://github.com/o/r/pull/5\nhttps://github.com/o/r/pull/6\n"
+            ),
+            [
+                "github.com/o/r#5 gh pr view",
+                "github.com/o/r#6 gh pr create"
+            ]
+        );
+        assert!(
+            tagged(
+                "gh pr create --fill",
+                "https://github.com/o/r/pull/5\nhttps://github.com/o/r/pull/6\n"
+            )
+            .is_empty(),
+            "two it didn't name: which one it made can't be told"
         );
     }
 

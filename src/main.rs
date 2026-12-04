@@ -1839,8 +1839,11 @@ fn captured(
     }
     let command = field(&input.tool_input, "command");
     if input.tool_name == "Bash" && inkling::domain::detect::worth_reading(command) {
-        let stdout = field(&input.tool_response, "stdout");
-        for said in inkling::domain::said::said(command, stdout, &config.github.hosts) {
+        let created = touched
+            .iter()
+            .find(|(_, why)| *why == "gh pr create")
+            .map(|(reference, _)| reference);
+        for said in inkling::domain::said::said(command, created, &config.github.hosts) {
             notes.push(Note::Said {
                 reference: said.reference,
                 action: "wrote".into(),
@@ -4302,6 +4305,37 @@ mod tests {
                 },
             ],
             "the link in the body is words, not something the session did"
+        );
+    }
+
+    #[test]
+    fn words_are_filed_under_the_pull_request_that_was_opened() {
+        use inkling::recall::Note;
+        let notes = captured_from(serde_json::json!({
+            "session_id": "s",
+            "tool_name": "Bash",
+            "tool_input": {"command": "gh pr view https://github.com/o/r/pull/5 --json url -q .url; gh pr create --title X --body Y"},
+            "tool_response": {"stdout": "https://github.com/o/r/pull/5\nhttps://github.com/o/r/pull/6\n", "stderr": ""}
+        }));
+        let pr = |n| inkling::domain::model::Reference::pull_request("github.com", "o", "r", n);
+        assert_eq!(
+            notes,
+            [
+                Note::Did {
+                    reference: pr(5),
+                    action: "viewed".into()
+                },
+                Note::Did {
+                    reference: pr(6),
+                    action: "opened".into()
+                },
+                Note::Said {
+                    reference: pr(6),
+                    action: "wrote".into(),
+                    title: Some("X".into()),
+                    text: "X\n\nY".into(),
+                },
+            ]
         );
     }
 

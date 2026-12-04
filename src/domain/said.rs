@@ -21,7 +21,7 @@ struct Write {
 }
 
 const WRITES: [Write; 4] = [
-    // Names no pull request in its arguments: the one it made is in its output.
+    // Names no pull request in its arguments: it writes on the one it made.
     Write {
         verb: "gh pr create",
         title: &["--title", "-t"],
@@ -60,7 +60,10 @@ pub struct Said {
 /// substitution but `$(cat <<'EOF' … EOF)` can't be, and is skipped: recall
 /// makes no extra reads to fill a gap. So is a comment on a pull request
 /// named only by number — the hook never builds a reference from one.
-pub fn said(command: &str, output: &str, hosts: &[String]) -> Vec<Said> {
+///
+/// `created` is the pull request `gh pr create` made, as `detect::touched`
+/// found it. Nothing here reads what a command printed.
+pub fn said(command: &str, created: Option<&Reference>, hosts: &[String]) -> Vec<Said> {
     let mut found = Vec::new();
     for write in &WRITES {
         let Some(at) = run_at(command, write.verb) else {
@@ -78,7 +81,7 @@ pub fn said(command: &str, output: &str, hosts: &[String]) -> Vec<Said> {
         if text.trim().is_empty() {
             continue;
         }
-        let Some(reference) = named(write, &words, output, hosts) else {
+        let Some(reference) = named(write, &words, created, hosts) else {
             continue;
         };
         found.push(Said {
@@ -93,11 +96,17 @@ pub fn said(command: &str, output: &str, hosts: &[String]) -> Vec<Said> {
     found
 }
 
-/// What the command wrote on: for `gh pr create` the URL it printed, for the
-/// rest a URL or Jira key among its plain arguments — never inside the words.
-fn named(write: &Write, words: &[Word], output: &str, hosts: &[String]) -> Option<Reference> {
+/// What the command wrote on: for `gh pr create` the pull request it made,
+/// for the rest a URL or Jira key among its plain arguments — never inside
+/// the words.
+fn named(
+    write: &Write,
+    words: &[Word],
+    created: Option<&Reference>,
+    hosts: &[String],
+) -> Option<Reference> {
     if write.verb == "gh pr create" {
-        return detect::detect(output, hosts).into_iter().next();
+        return created.cloned();
     }
     let carries: Vec<&str> = write.title.iter().chain(write.body).copied().collect();
     let mut plain = Vec::new();
@@ -307,13 +316,15 @@ mod tests {
         Reference::pull_request("github.com", "dpep", "inkling", number)
     }
 
-    const CREATED: &str = "https://github.com/dpep/inkling/pull/12\n";
+    fn created() -> Option<Reference> {
+        Some(pr(12))
+    }
 
     #[test]
     fn a_pull_request_opened_with_inline_words_is_its_title_and_body() {
         let said = said(
             r#"gh pr create --draft --title "Recall: a local index" --body 'What it does'"#,
-            CREATED,
+            created().as_ref(),
             &hosts(),
         );
         assert_eq!(
@@ -331,7 +342,7 @@ mod tests {
     fn a_body_written_through_a_heredoc_is_read_back() {
         // How Claude Code writes nearly every pull request body.
         let command = "gh pr create --title \"Recall\" --body \"$(cat <<'EOF'\n## Summary\n\nIt remembers what it saw.\nEOF\n)\" --draft";
-        let said = said(command, CREATED, &hosts());
+        let said = said(command, created().as_ref(), &hosts());
         assert_eq!(said.len(), 1);
         assert_eq!(
             said[0].text,
@@ -348,7 +359,7 @@ mod tests {
             "--body `cat body.md`",
         ] {
             let command = format!("gh pr create --title Recall {hidden}");
-            let said = said(&command, CREATED, &hosts());
+            let said = said(&command, created().as_ref(), &hosts());
             assert_eq!(said.len(), 1, "{hidden}");
             assert_eq!(said[0].text, "Recall", "{hidden}");
         }
@@ -358,7 +369,7 @@ mod tests {
     fn a_comment_is_tied_to_the_pull_request_its_arguments_name() {
         let said = said(
             r#"gh pr comment https://github.com/dpep/inkling/pull/7 --body "See https://github.com/dpep/inkling/pull/9""#,
-            "",
+            None,
             &hosts(),
         );
         assert_eq!(said.len(), 1);
@@ -368,7 +379,7 @@ mod tests {
 
     #[test]
     fn a_comment_on_a_bare_number_is_not_tied_to_anything() {
-        let said = said(r#"gh pr comment 7 --body "lgtm""#, "", &hosts());
+        let said = said(r#"gh pr comment 7 --body "lgtm""#, None, &hosts());
         assert!(said.is_empty());
     }
 
@@ -376,7 +387,7 @@ mod tests {
     fn a_review_body_is_said_on_the_pull_request_it_reviews() {
         let said = said(
             "gh pr review --approve https://github.com/dpep/inkling/pull/7 -b 'Ship it'",
-            "",
+            None,
             &hosts(),
         );
         assert_eq!(said.len(), 1);
@@ -387,7 +398,7 @@ mod tests {
     fn a_jira_comment_is_said_on_its_key() {
         let said = said(
             r#"acli jira workitem comment create --key PROJ-123 --body "Fixed in the API layer""#,
-            "",
+            None,
             &hosts(),
         );
         assert_eq!(said.len(), 1);
@@ -403,7 +414,7 @@ mod tests {
     fn a_command_quoted_in_another_writes_nothing() {
         let said = said(
             "echo done && git commit -m 'gh pr create --title x'",
-            CREATED,
+            created().as_ref(),
             &hosts(),
         );
         assert!(said.is_empty());
@@ -413,7 +424,7 @@ mod tests {
     fn the_segment_ends_at_the_next_command() {
         let said = said(
             "gh pr create --title Recall && gh pr view --body nope",
-            CREATED,
+            created().as_ref(),
             &hosts(),
         );
         assert_eq!(said[0].text, "Recall");
@@ -423,9 +434,15 @@ mod tests {
     fn equals_form_and_escapes_read_back() {
         let said = said(
             r#"gh pr create --title="A \"quoted\" title" --body=plain"#,
-            CREATED,
+            created().as_ref(),
             &hosts(),
         );
         assert_eq!(said[0].text, "A \"quoted\" title\n\nplain");
+    }
+
+    #[test]
+    fn words_for_a_pull_request_nobody_knows_was_made_are_not_kept() {
+        let said = said("gh pr create --title Recall --body Why", None, &hosts());
+        assert!(said.is_empty());
     }
 }
