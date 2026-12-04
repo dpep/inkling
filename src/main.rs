@@ -1901,12 +1901,9 @@ fn post_tool(input: &HookInput, config: &Config, common: &Common) -> Result<(), 
     use inkling::domain::detect;
     let (touched, pushed, receipts) = noticed(input, config);
     let recall = recall_store(common);
-    recall.notes(
-        Utc::now(),
-        &input.session_id,
-        &captured(input, config, &touched, &receipts),
-    );
+    let notes = captured(input, config, &touched, &receipts);
     if touched.is_empty() && pushed.is_empty() && receipts.is_empty() {
+        recall.notes(Utc::now(), &input.session_id, &notes);
         return Ok(());
     }
 
@@ -1917,26 +1914,27 @@ fn post_tool(input: &HookInput, config: &Config, common: &Common) -> Result<(), 
     // belongs to it even if nothing is attached yet.
     let owner = reader(None, &input.session_id, &watches.read());
     let deadline = (clock.now() + inkling::adapters::watches_json::WATCH_TTL).trunc_subsecs(0);
-    let (mut fresh, stirred, unknown) = watches
-        .update(clock.now(), |file| {
-            let mut fresh = Vec::new();
-            for (reference, why) in &touched {
-                let known = file
-                    .watches
-                    .get(&reference.key())
-                    .is_some_and(|watch| watch.owners.contains(&owner));
-                file.watch(reference, &owner, deadline, clock.now());
-                if !known {
-                    fresh.push((reference.clone(), *why));
-                }
+    let updated = watches.update(clock.now(), |file| {
+        let mut fresh = Vec::new();
+        for (reference, why) in &touched {
+            let known = file
+                .watches
+                .get(&reference.key())
+                .is_some_and(|watch| watch.owners.contains(&owner));
+            file.watch(reference, &owner, deadline, clock.now());
+            if !known {
+                fresh.push((reference.clone(), *why));
             }
-            for receipt in &receipts {
-                file.receipt(&owner, receipt, clock.now());
-            }
-            let (stirred, unknown) = file.stir_pushed(&pushed, &owner, deadline, clock.now());
-            (fresh, stirred, unknown)
-        })
-        .map_err(|e| e.to_string())?;
+        }
+        for receipt in &receipts {
+            file.receipt(&owner, receipt, clock.now());
+        }
+        let (stirred, unknown) = file.stir_pushed(&pushed, &owner, deadline, clock.now());
+        (fresh, stirred, unknown)
+    });
+    // Only now: recall waiting out its busy timeout must not delay a watch.
+    recall.notes(Utc::now(), &input.session_id, &notes);
+    let (mut fresh, stirred, unknown) = updated.map_err(|e| e.to_string())?;
     for (reference, branch) in &stirred {
         tracing::info!(%reference, owner, branch, "watch stirred by a push");
     }
