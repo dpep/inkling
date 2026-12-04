@@ -44,6 +44,10 @@ pub(crate) fn unwrapped(mut words: &[Word]) -> &[Word] {
         while let Some(word) = rest.first().and_then(Word::literal)
             && (word.starts_with('-') || wrapper == Some("env") && is_assignment(word))
         {
+            // `command -v` and `-V` say what a name is; they run nothing.
+            if wrapper == Some("command") && word.contains(['v', 'V']) {
+                return &[];
+            }
             rest = &rest[1..];
         }
         if takes_duration {

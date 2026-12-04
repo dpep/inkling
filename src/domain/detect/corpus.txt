@@ -1318,3 +1318,39 @@ https://github.com/o/r/pull/12
 >>>>>
 touched github.com/o/r#12 <gh pr create>
 said github.com/o/r#12 title=Some("t") text="t\n\nb"
+=====
+command -v gh pr merge https://github.com/o/r/pull/5
+-----
+
+>>>>>
+nothing
+=====
+command -V gh pr merge 5 -R o/r
+-----
+
+>>>>>
+nothing
+=====
+command -pv gh pr merge
+-----
+
+>>>>>
+nothing
+=====
+command -p gh pr merge https://github.com/o/r/pull/5
+-----
+
+>>>>>
+touched github.com/o/r#5 <gh pr merge>
+acted State github.com/o/r#5
+=====
+command -v gh && gh pr merge https://github.com/o/r/pull/5
+-----
+
+>>>>>
+touched github.com/o/r#5 <gh pr merge>
+acted State github.com/o/r#5
+=====
+command -v git push
+>>>>>
+nothing
