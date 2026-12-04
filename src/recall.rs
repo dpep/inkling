@@ -157,10 +157,7 @@ impl Recall {
         .map_err(|e| self.unreadable(e))?;
         match version {
             0 => Ok(None),
-            v if v > MIGRATIONS.len() as i64 => Err(format!(
-                "the recall index {} was written by a newer version of Inkling ({v}); leaving it alone",
-                self.path.display()
-            )),
+            v if v > MIGRATIONS.len() as i64 => Err(too_new(&self.path, v)),
             _ => Ok(Some(connection)),
         }
     }
@@ -529,13 +526,19 @@ fn newer(connection: &Connection, latest: i64) -> Result<i64, String> {
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .map_err(|e| e.to_string())?;
     match version > latest {
-        true => Err(too_new(version)),
+        true => Err(too_new(
+            Path::new(connection.path().unwrap_or("recall.db")),
+            version,
+        )),
         false => Ok(version),
     }
 }
 
-fn too_new(version: i64) -> String {
-    format!("recall.db was written by a newer version ({version}); leaving it alone")
+fn too_new(path: &Path, version: i64) -> String {
+    format!(
+        "the recall index {} was written by a newer version of Inkling ({version}); leaving it alone",
+        path.display()
+    )
 }
 
 /// At most `TEXT` bytes of `text`, cut on a character.
@@ -651,12 +654,15 @@ fn index(
     Ok(())
 }
 
-/// Which upstream a reference belongs to, as `--source` names it.
+/// Every upstream an item can come from, as `--source` names them.
+pub const SOURCES: &[&str] = &["github", "jira", "slack"];
+
+/// Which of `SOURCES` a reference belongs to.
 fn source(reference: &Reference) -> &'static str {
     match reference {
-        Reference::GitHubPullRequest { .. } => "github",
-        Reference::JiraIssue { .. } => "jira",
-        Reference::SlackMessage { .. } | Reference::SlackChannel { .. } => "slack",
+        Reference::GitHubPullRequest { .. } => SOURCES[0],
+        Reference::JiraIssue { .. } => SOURCES[1],
+        Reference::SlackMessage { .. } | Reference::SlackChannel { .. } => SOURCES[2],
     }
 }
 
@@ -1112,35 +1118,12 @@ fn flat_edge(text: &str, flat: &dyn Fn(&str) -> String) -> String {
 mod tests {
     use super::*;
     use crate::domain::watch::{Actors, Discussion, Remark};
+    use crate::testing::TempDir;
 
-    fn scratch() -> (tempdir::Dir, Recall) {
-        let dir = tempdir::Dir::new();
+    fn scratch() -> (TempDir, Recall) {
+        let dir = TempDir::new("recall");
         let recall = Recall::new(dir.path().join("recall.db"));
         (dir, recall)
-    }
-
-    /// No dev-dependency for one temporary directory.
-    mod tempdir {
-        pub struct Dir(std::path::PathBuf);
-        impl Dir {
-            pub fn new() -> Self {
-                static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-                let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                let path =
-                    std::env::temp_dir().join(format!("inkling-recall-{}-{n}", std::process::id()));
-                let _ = std::fs::remove_dir_all(&path);
-                std::fs::create_dir_all(&path).unwrap();
-                Self(path)
-            }
-            pub fn path(&self) -> &std::path::Path {
-                &self.0
-            }
-        }
-        impl Drop for Dir {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
     }
 
     fn pr(number: u64) -> Reference {

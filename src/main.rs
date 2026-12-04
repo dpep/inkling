@@ -257,7 +257,7 @@ enum Command {
         #[arg(long)]
         who: Option<String>,
         /// Only pull requests, issues or Slack.
-        #[arg(long, value_parser = ["github", "jira", "slack"])]
+        #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(inkling::recall::SOURCES))]
         source: Option<String>,
         /// Only what a session on this machine opened, pushed, commented on,
         /// wrote or looked at.
