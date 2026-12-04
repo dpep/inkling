@@ -135,9 +135,11 @@ impl Recall {
         Ok(connection)
     }
 
-    /// Open for reading only: a read never creates, converts or migrates the
-    /// file. `None` when there is no index yet — no file, or one no build of
-    /// Inkling has written.
+    /// Open for reading: a read never creates or converts a file. `None` when
+    /// there is no index yet — no file, or one no build of Inkling has
+    /// written. An older index it can write is migrated first, since reads
+    /// are written against this build's columns and a quiet poll may not
+    /// write for hours.
     fn open_read(&self) -> Result<Option<Connection>, String> {
         if !self.path.exists() {
             return Ok(None);
@@ -158,11 +160,13 @@ impl Recall {
         match version {
             0 => Ok(None),
             v if v > MIGRATIONS.len() as i64 => Err(too_new(&self.path, v)),
-            // Reads are written against this build's columns, and a read
-            // never migrates.
+            v if v < MIGRATIONS.len() as i64 && !immutable => {
+                drop(connection);
+                self.open().map(Some)
+            }
             v if v < MIGRATIONS.len() as i64 => Err(format!(
-                "the recall index {} is from an older version of Inkling ({v}); it upgrades the \
-                 next time a reading or the post-tool hook writes to it",
+                "the recall index {} is from an older version of Inkling ({v}) and can't be \
+                 written to upgrade it",
                 self.path.display()
             )),
             _ => Ok(Some(connection)),
@@ -2042,11 +2046,9 @@ mod tests {
         )
         .unwrap();
         drop(v1);
-        // A read doesn't migrate, and says so rather than failing on a column.
-        let error = recall.search(&query(&["old"])).unwrap_err();
-        assert!(error.contains("older version"), "{error}");
-        // The first write migrates; the old remark is still deduplicated by
-        // where it came from.
+        // A read migrates a file it can write, rather than failing on a column.
+        assert_eq!(recall.search(&query(&["old"])).unwrap().len(), 1);
+        // The old remark is still deduplicated by where it came from.
         let mut read = sighting("Old row", State::Open);
         read.discussion = Some(Discussion {
             remarks: vec![Remark {
