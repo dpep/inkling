@@ -214,7 +214,12 @@ fn scan(line: &str, offset: usize, depth: usize, found: &mut Found) {
                         code.separate(i, offset, found);
                     }
                 }
-                b'<' if b.get(i + 1) == Some(&b'<') && b.get(i + 2) != Some(&b'<') => {
+                // A here-string: its word is an argument, not a delimiter.
+                b'<' if line[i..].starts_with("<<<") => {
+                    code.end(line, i, offset, depth, found);
+                    i += 2;
+                }
+                b'<' if b.get(i + 1) == Some(&b'<') => {
                     code.end(line, i, offset, depth, found);
                     let (delimiter, after) = heredoc(line, i + 2);
                     if !delimiter.is_empty() {

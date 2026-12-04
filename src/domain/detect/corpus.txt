@@ -1096,3 +1096,24 @@ gh pr create --fill --repo o/r
 https://github.com/o/r/pull/12
 >>>>>
 touched github.com/o/r#12 <gh pr create>
+=====
+grep -q x <<< "$out"
+gh pr merge https://github.com/o/r/pull/7
+-----
+
+>>>>>
+touched github.com/o/r#7 <gh pr merge>
+acted State github.com/o/r#7
+=====
+cat <<<EOF
+git push
+>>>>>
+touched github.com/o/r#99 <git push>
+pushed o/r:main
+=====
+cat <<-'EOF' && grep x <<<y
+	git push
+	EOF
+echo done
+>>>>>
+nothing
