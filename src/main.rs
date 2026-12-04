@@ -1454,27 +1454,7 @@ fn ensure_serving(config: &Config, common: &Common, why: &str) {
     }
     // The child re-enters through the same flags, so a scratch state
     // directory survives the spawn.
-    let mut args = vec!["serve".to_string()];
-    for (flag, value) in [
-        (
-            "--config",
-            common.config.as_ref().map(|p| p.display().to_string()),
-        ),
-        (
-            "--state",
-            common.state.as_ref().map(|p| p.display().to_string()),
-        ),
-        (
-            "--watches",
-            common.watches.as_ref().map(|p| p.display().to_string()),
-        ),
-        ("--log-dir", common.log_dir.clone()),
-    ] {
-        if let Some(value) = value {
-            args.push(flag.to_string());
-            args.push(value);
-        }
-    }
+    let args = serve_args(common);
     let borrowed: Vec<&str> = args.iter().map(String::as_str).collect();
     if let Err(error) =
         inkling::serve::ensure_running(&serve_config(config, common), &borrowed, why)
@@ -2317,6 +2297,26 @@ fn recall_lines(hits: &[inkling::recall::Hit], width: usize) -> Vec<String> {
         }
     }
     lines
+}
+
+/// The flags a spawned server re-enters with, so a scratch state directory
+/// survives the spawn — every path a reading writes to among them.
+fn serve_args(common: &Common) -> Vec<String> {
+    let path = |p: &Option<PathBuf>| p.as_ref().map(|p| p.display().to_string());
+    let mut args = vec!["serve".to_string()];
+    for (flag, value) in [
+        ("--config", path(&common.config)),
+        ("--state", path(&common.state)),
+        ("--watches", path(&common.watches)),
+        ("--recall", path(&common.recall)),
+        ("--log-dir", common.log_dir.clone()),
+    ] {
+        if let Some(value) = value {
+            args.push(flag.to_string());
+            args.push(value);
+        }
+    }
+    args
 }
 
 fn recall_store(common: &Common) -> inkling::recall::Recall {
@@ -4316,5 +4316,28 @@ mod tests {
         assert_eq!(lines[2], "    you opened, wrote · @sarah");
         assert_eq!(lines[3], "    > the web [services] client");
         assert!(lines.iter().all(|line| !line.starts_with("inkling:")));
+    }
+
+    #[test]
+    fn a_spawned_server_writes_recall_where_its_spawner_does() {
+        let cli = <super::Cli as clap::Parser>::parse_from([
+            "inkling",
+            "--watches",
+            "/scratch/w.json",
+            "--recall",
+            "/scratch/recall.db",
+            "status",
+        ]);
+        let args = super::serve_args(&cli.common);
+        assert_eq!(
+            args,
+            [
+                "serve",
+                "--watches",
+                "/scratch/w.json",
+                "--recall",
+                "/scratch/recall.db"
+            ]
+        );
     }
 }
