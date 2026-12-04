@@ -703,6 +703,7 @@ fn run(cli: &Cli) -> Result<i32, String> {
                 }
                 Err(error) => println!("watching    unknown: {}", refused_store(error)),
             }
+            println!("recall      {}", recall_summary(&recall_store(&cli.common)));
 
             println!();
             serve_out(&inkling::serve::read_status(&serve_config(
@@ -1807,6 +1808,7 @@ fn captured(
             notes.push(Note::Said {
                 reference: reference.clone(),
                 action: "wrote".into(),
+                title: None,
                 text: text.trim().to_string(),
             });
         }
@@ -1818,6 +1820,7 @@ fn captured(
             notes.push(Note::Said {
                 reference: said.reference,
                 action: "wrote".into(),
+                title: said.title,
                 text: said.text,
             });
         }
@@ -2317,6 +2320,34 @@ fn serve_args(common: &Common) -> Vec<String> {
         }
     }
     args
+}
+
+/// One line on the recall index: how much it holds, since when, and where.
+fn recall_summary(recall: &inkling::recall::Recall) -> String {
+    let at = tildify(recall.path());
+    match recall.summary() {
+        Ok(None) => format!("empty ({at})"),
+        Ok(Some(summary)) => {
+            let since = summary
+                .since
+                .as_deref()
+                .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
+                .map(|t| {
+                    format!(
+                        " since {}",
+                        t.with_timezone(&chrono::Local).format("%Y-%m-%d")
+                    )
+                })
+                .unwrap_or_default();
+            format!(
+                "{} items, {} written by sessions{since}, {} KiB ({at})",
+                summary.items,
+                summary.written,
+                summary.bytes.div_ceil(1024)
+            )
+        }
+        Err(error) => format!("unreadable: {error} ({at})"),
+    }
 }
 
 fn recall_store(common: &Common) -> inkling::recall::Recall {
@@ -4199,6 +4230,7 @@ mod tests {
                 Note::Said {
                     reference: pr,
                     action: "wrote".into(),
+                    title: Some("Recall".into()),
                     text: "Recall\n\nIt remembers https://github.com/dpep/inkling/pull/9".into(),
                 },
             ],
@@ -4226,6 +4258,7 @@ mod tests {
                 Note::Said {
                     reference: posted,
                     action: "wrote".into(),
+                    title: None,
                     text: "ready for review?".into()
                 },
             ]

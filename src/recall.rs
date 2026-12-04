@@ -83,6 +83,9 @@ pub enum Note {
     Said {
         reference: Reference,
         action: String,
+        /// What the session called it, when the words had a title: the
+        /// item's title until a reading says otherwise.
+        title: Option<String>,
         text: String,
     },
 }
@@ -231,15 +234,18 @@ impl Recall {
         let at = Utc::now();
         self.write("notes", |tx| {
             for note in notes {
-                let (reference, action, text, kind) = match note {
-                    Note::Did { reference, action } => (reference, action, None, kind::DID),
+                let (reference, action, title, text, kind) = match note {
+                    Note::Did { reference, action } => (reference, action, None, None, kind::DID),
                     Note::Said {
                         reference,
                         action,
+                        title,
                         text,
-                    } => (reference, action, Some(text), kind::SAID),
+                    } => (reference, action, title.as_deref(), Some(text), kind::SAID),
                 };
-                upsert(tx, reference, None, None, at)?;
+                // A reading's title wins: it is what the thing is called now.
+                let untitled = title.filter(|_| !titled(tx, reference).unwrap_or(true));
+                upsert(tx, reference, untitled, None, at)?;
                 // The same thing done again within the hour is one row: a
                 // `gh pr view` in a loop is not a dozen things done.
                 let written = tx.execute(
@@ -285,6 +291,39 @@ impl Recall {
         }
     }
 
+    /// How big the index is, for `inkling status`. `None` before the first
+    /// write.
+    pub fn summary(&self) -> Result<Option<Summary>, String> {
+        let Some(connection) = self.open_read()? else {
+            return Ok(None);
+        };
+        let count = |sql: &str| -> Result<u64, String> {
+            connection
+                .query_row(sql, [], |row| row.get::<_, i64>(0))
+                .map(|n| n as u64)
+                .map_err(|e| e.to_string())
+        };
+        let since: Option<String> = connection
+            .query_row("SELECT min(first_seen) FROM items", [], |row| row.get(0))
+            .map_err(|e| e.to_string())?;
+        let bytes = ["", "-wal"]
+            .iter()
+            .filter_map(|suffix| {
+                let mut path = self.path.clone().into_os_string();
+                path.push(suffix);
+                std::fs::metadata(path).ok()
+            })
+            .map(|m| m.len())
+            .sum();
+        Ok(Some(Summary {
+            items: count("SELECT count(*) FROM items")?,
+            written: count("SELECT count(*) FROM log WHERE kind = 'said'")?,
+            rows: count("SELECT count(*) FROM log")?,
+            since,
+            bytes,
+        }))
+    }
+
     /// Everything matching `query`, best first.
     pub fn search(&self, query: &Query) -> Result<Vec<Hit>, String> {
         let Some(connection) = self.open_read()? else {
@@ -305,6 +344,18 @@ fn create_private(path: &Path) -> std::io::Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
         Err(e) => Err(e),
     }
+}
+
+/// Whether an item already has a title.
+fn titled(tx: &rusqlite::Transaction, reference: &Reference) -> rusqlite::Result<bool> {
+    let title: Option<String> = tx
+        .query_row(
+            "SELECT title FROM items WHERE key = ?1",
+            [reference.key()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(title.is_some_and(|t| !t.is_empty()))
 }
 
 /// Insert or refresh an item. A title that changed is re-indexed.
@@ -412,6 +463,20 @@ fn slack_time(ts: &str) -> Option<DateTime<Utc>> {
     DateTime::from_timestamp(seconds, 0)
 }
 
+/// How much the index holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Summary {
+    pub items: u64,
+    /// `log` rows of every kind.
+    pub rows: u64,
+    /// Of those, what sessions wrote.
+    pub written: u64,
+    /// The first item's first sighting.
+    pub since: Option<String>,
+    /// On disk, write-ahead log included.
+    pub bytes: u64,
+}
+
 /// What to look for. Every field narrows; none given lists by time.
 #[derive(Debug, Clone, Default)]
 pub struct Query {
@@ -462,9 +527,11 @@ fn search(connection: &Connection, query: &Query) -> rusqlite::Result<Vec<Hit>> 
         false => Some(matching(connection, &query.words)?),
     };
 
+    // Activity is what happened, not when it was last read: a watch the
+    // server polls every minute while nothing moves didn't happen yesterday.
     let mut sql = String::from(
         "SELECT key, kind, url, title, state, first_seen,
-                max(last_seen, coalesce((SELECT max(at) FROM log WHERE log.key = items.key), ''))
+                max(first_seen, coalesce((SELECT max(at) FROM log WHERE log.key = items.key), ''))
          FROM items WHERE 1",
     );
     let mut args: Vec<rusqlite::types::Value> = Vec::new();
@@ -476,13 +543,15 @@ fn search(connection: &Connection, query: &Query) -> rusqlite::Result<Vec<Hit>> 
     if let Some(source) = &query.source {
         sql.push_str(&format!(" AND kind = {}", bind(source.clone())));
     }
+    // Rows a time window keeps: the empty string when there is no window.
+    let mut within = String::new();
     if query.since.is_some() || query.until.is_some() {
         let s = bind(query.since.map(stamp).unwrap_or_default());
         let u = bind(query.until.map(stamp).unwrap_or_else(|| "9999".into()));
+        within = format!(" AND at >= {s} AND at < {u}");
         sql.push_str(&format!(
-            " AND ((first_seen < {u} AND last_seen >= {s})
-                   OR EXISTS (SELECT 1 FROM log WHERE log.key = items.key
-                              AND at >= {s} AND at < {u}))"
+            " AND ((first_seen >= {s} AND first_seen < {u})
+                   OR EXISTS (SELECT 1 FROM log WHERE log.key = items.key{within}))"
         ));
     }
     if let Some(who) = &query.who {
@@ -493,15 +562,19 @@ fn search(connection: &Connection, query: &Query) -> rusqlite::Result<Vec<Hit>> 
                           AND (actor LIKE {like} OR (kind = 'event' AND text LIKE {like})))"
         ));
     }
+    // "What were we working on yesterday" means what a session did
+    // yesterday, not what it touched once and is still watched.
     if let Some(session) = &query.session {
         let session = bind(format!("{session}%"));
         sql.push_str(&format!(
-            " AND EXISTS (SELECT 1 FROM log WHERE log.key = items.key AND session LIKE {session})"
+            " AND EXISTS (SELECT 1 FROM log WHERE log.key = items.key
+                          AND session LIKE {session}{within})"
         ));
     } else if query.mine {
-        sql.push_str(
-            " AND EXISTS (SELECT 1 FROM log WHERE log.key = items.key AND session IS NOT NULL)",
-        );
+        sql.push_str(&format!(
+            " AND EXISTS (SELECT 1 FROM log WHERE log.key = items.key
+                          AND session IS NOT NULL{within})"
+        ));
     }
 
     let mut statement = connection.prepare(&sql)?;
@@ -868,6 +941,7 @@ mod tests {
                 Note::Said {
                     reference: pr(1),
                     action: "wrote".into(),
+                    title: Some("A title the reading replaced".into()),
                     text: "Adds a REST endpoint for the API".into(),
                 },
             ],
@@ -877,6 +951,7 @@ mod tests {
         assert_eq!(hits[0].did, vec!["opened", "wrote"]);
         assert_eq!(hits[0].sessions, vec!["session-abc"]);
         assert_eq!(hits[0].excerpts, vec!["Adds a REST [endpoint] for the API"]);
+        assert_eq!(hits[0].title, "Recall", "a reading's title wins");
 
         let mine = recall
             .search(&Query {
@@ -899,6 +974,127 @@ mod tests {
             })
             .unwrap();
         assert_eq!(by_prefix.len(), 1);
+    }
+
+    #[test]
+    fn what_the_session_called_it_is_its_title_until_a_reading_lands() {
+        let (_dir, recall) = scratch();
+        recall.notes(
+            "s",
+            &[Note::Said {
+                reference: pr(9),
+                action: "wrote".into(),
+                title: Some("Recall: a local index".into()),
+                text: "Recall: a local index\n\nBody".into(),
+            }],
+        );
+        let hits = recall.search(&query(&["index"])).unwrap();
+        assert_eq!(hits[0].title, "Recall: a local index");
+        recall.readings(&[(pr(9), sighting("Recall: renamed", State::Open))], &[]);
+        let hits = recall.search(&query(&[])).unwrap();
+        assert_eq!(hits[0].title, "Recall: renamed");
+        assert_eq!(hits[0].state, "open");
+    }
+
+    #[test]
+    fn being_read_again_is_not_activity() {
+        let (_dir, recall) = scratch();
+        recall.readings(&[(pr(1), sighting("Quiet", State::Open))], &[]);
+        std::thread::sleep(Duration::from_millis(1100));
+        recall.readings(&[(pr(2), sighting("Newer", State::Open))], &[]);
+        std::thread::sleep(Duration::from_millis(1100));
+        let window = Utc::now();
+        // Polled again later, nothing moved.
+        recall.readings(&[(pr(1), sighting("Quiet", State::Open))], &[]);
+        let hits = recall.search(&query(&[])).unwrap();
+        assert_eq!(
+            keys(&hits),
+            vec!["github.com/dpep/inkling#2", "github.com/dpep/inkling#1"]
+        );
+        let since = recall
+            .search(&Query {
+                since: Some(window),
+                ..query(&[])
+            })
+            .unwrap();
+        assert!(since.is_empty(), "{since:?}");
+    }
+
+    #[test]
+    fn ours_in_a_window_means_done_in_that_window() {
+        let (_dir, recall) = scratch();
+        recall.notes(
+            "s",
+            &[Note::Did {
+                reference: pr(1),
+                action: "opened".into(),
+            }],
+        );
+        std::thread::sleep(Duration::from_millis(1100));
+        let window = Utc::now();
+        // Something else happened to it since — not by us.
+        recall.readings(&[], &[event(pr(1), "by @alice")]);
+        recall.notes(
+            "s",
+            &[Note::Did {
+                reference: pr(2),
+                action: "pushed".into(),
+            }],
+        );
+        let mine = recall
+            .search(&Query {
+                mine: true,
+                since: Some(window),
+                ..query(&[])
+            })
+            .unwrap();
+        assert_eq!(keys(&mine), vec!["github.com/dpep/inkling#2"]);
+        let anyone = recall
+            .search(&Query {
+                since: Some(window),
+                ..query(&[])
+            })
+            .unwrap();
+        assert_eq!(anyone.len(), 2);
+    }
+
+    #[test]
+    fn a_summary_counts_what_the_index_holds() {
+        let (_dir, recall) = scratch();
+        assert_eq!(recall.summary().unwrap(), None);
+        recall.readings(&[(pr(1), sighting("One", State::Open))], &[]);
+        recall.notes(
+            "s",
+            &[Note::Said {
+                reference: pr(1),
+                action: "wrote".into(),
+                title: None,
+                text: "hi".into(),
+            }],
+        );
+        let summary = recall.summary().unwrap().unwrap();
+        assert_eq!((summary.items, summary.rows, summary.written), (1, 1, 1));
+        assert!(summary.bytes > 0);
+        assert!(summary.since.is_some());
+    }
+
+    fn event(reference: Reference, detail: &str) -> Event {
+        Event {
+            seq: 1,
+            at: Utc::now(),
+            reference,
+            axis: Axis::State,
+            from: "open".into(),
+            to: "merged".into(),
+            title: String::new(),
+            detail: Some(detail.into()),
+            job: None,
+            receipt_for: Default::default(),
+            partial: false,
+            lines: 0,
+            after: None,
+            audience: Default::default(),
+        }
     }
 
     #[test]
