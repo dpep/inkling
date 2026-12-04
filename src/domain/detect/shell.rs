@@ -16,6 +16,7 @@ const RESERVED: [&str; 10] = [
 const SHELLS: [&str; 4] = ["sh", "bash", "zsh", "dash"];
 
 use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::ops::Range;
 
 /// How deep `bash -c "sh -c '…'"` is followed.
@@ -223,6 +224,7 @@ fn unescaped(text: &str) -> String {
 fn scan(line: &str, offset: usize, depth: usize, found: &mut Found) {
     let b = line.as_bytes();
     let mut stack = vec![Frame::Code(Code::new(None))];
+    let parens = OnceCell::new();
     // Each pending heredoc's delimiter, and whether it was `<<-`.
     let mut heredocs: Vec<(&str, bool)> = Vec::new();
     let mut i = 0;
@@ -235,7 +237,7 @@ fn scan(line: &str, offset: usize, depth: usize, found: &mut Found) {
             Some(Frame::Double) => match c {
                 b'"' => pop = true,
                 b'\\' => i += 1,
-                b'$' if let Some(end) = arithmetic(line, i) => i = end,
+                b'$' if let Some(end) = arithmetic(line, i, &parens) => i = end,
                 b'$' if b.get(i + 1) == Some(&b'(') => {
                     i += 1;
                     push = Some(Frame::Code(Code::new(Some(b')'))));
@@ -284,7 +286,7 @@ fn scan(line: &str, offset: usize, depth: usize, found: &mut Found) {
                     i += 1;
                 }
                 b'(' => push = Some(Frame::Code(Code::new(Some(b')')))),
-                b'$' if let Some(end) = arithmetic(line, i) => {
+                b'$' if let Some(end) = arithmetic(line, i, &parens) => {
                     code.begin(i, offset);
                     i = end;
                 }
@@ -354,18 +356,31 @@ fn scan(line: &str, offset: usize, depth: usize, found: &mut Found) {
 /// Where the `))` closing the `$((` at `at` ends: arithmetic, whose `<<` is
 /// a shift and not a heredoc. `None` when its parentheses close one at a
 /// time, as `$((cd r && x) 2>&1)` does: a command substitution of a subshell.
-fn arithmetic(line: &str, at: usize) -> Option<usize> {
-    let b = line[at..].strip_prefix("$((")?.as_bytes();
-    let mut depth = 0usize;
-    for (n, c) in b.iter().enumerate() {
+/// `parens` is where each `(` in `line` closes, found once for the line.
+fn arithmetic(line: &str, at: usize, parens: &OnceCell<Vec<usize>>) -> Option<usize> {
+    if !line[at..].starts_with("$((") {
+        return None;
+    }
+    let close = parens.get_or_init(|| closes(line.as_bytes()))[at + 2];
+    (close != usize::MAX && line.as_bytes().get(close + 1) == Some(&b')')).then(|| close + 1)
+}
+
+/// Where the `)` closing each `(` in `b` is; `usize::MAX` for one never closed.
+fn closes(b: &[u8]) -> Vec<usize> {
+    let mut closes = vec![usize::MAX; b.len()];
+    let mut open = Vec::new();
+    for (i, c) in b.iter().enumerate() {
         match c {
-            b'(' => depth += 1,
-            b')' if depth > 0 => depth -= 1,
-            b')' => return (b.get(n + 1) == Some(&b')')).then_some(at + 3 + n + 1),
+            b'(' => open.push(i),
+            b')' => {
+                if let Some(at) = open.pop() {
+                    closes[at] = i;
+                }
+            }
             _ => {}
         }
     }
-    None
+    closes
 }
 
 /// Where the `'` closing a `$'…'` string whose text starts at `from` is.
@@ -612,9 +627,25 @@ fn cat_heredoc(chars: &[char], at: usize) -> Option<(String, usize)> {
         i
     };
     let cat = blank(at + 2);
-    if !chars[cat..].starts_with(&['c', 'a', 't'])
-        || !chars[blank(cat + 3)..].starts_with(&['<', '<'])
-    {
+    let arrows = blank(cat + 3);
+    if !chars[cat..].starts_with(&['c', 'a', 't']) || !chars[arrows..].starts_with(&['<', '<']) {
+        return None;
+    }
+    // Its delimiter is a word alone on the rest of its line.
+    let mut word = arrows + 2;
+    while chars.get(word) == Some(&'-') {
+        word += 1;
+    }
+    let word = blank(word);
+    let after = word
+        + chars[word..]
+            .iter()
+            .take_while(|c| !c.is_whitespace())
+            .count();
+    let mut tail = chars[after..]
+        .iter()
+        .filter(|c| !c.is_whitespace() || **c == '\n');
+    if after == word || tail.next() != Some(&'\n') {
         return None;
     }
     let rest: String = chars[at..].iter().collect();
@@ -809,5 +840,10 @@ mod tests {
             let took = start.elapsed();
             assert!(took.as_millis() < 500, "{unit:?}: {took:?}");
         }
+        let line = "$((".repeat(13_000);
+        let start = std::time::Instant::now();
+        commands(&line);
+        let took = start.elapsed();
+        assert!(took.as_millis() < 500, "$((: {took:?}");
     }
 }
