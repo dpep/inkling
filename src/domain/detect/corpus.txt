@@ -1,0 +1,1114 @@
+(cd repo && git push)
+>>>>>
+# wrong: a push the shell runs
+nothing
+=====
+(git push)
+>>>>>
+# wrong: a push the shell runs
+nothing
+=====
+out=$(git push)
+>>>>>
+# wrong: a push the shell runs
+nothing
+=====
+x=`git push`
+>>>>>
+# wrong: a push the shell runs
+nothing
+=====
+echo "$(git push)"
+>>>>>
+# wrong: a push the shell runs
+nothing
+=====
+bash -lc 'cd repo && git push'
+>>>>>
+# wrong: a push the shell runs
+nothing
+=====
+sh -c 'git push'
+>>>>>
+# wrong: a push the shell runs
+nothing
+=====
+bash -c "git push origin main"
+>>>>>
+# wrong: a push the shell runs
+nothing
+=====
+git push -u origin feat # it's ready
+>>>>>
+# wrong: a push the shell runs
+nothing
+=====
+(gh pr merge 7 --squash -R o/r)
+-----
+
+>>>>>
+# wrong: `)` read into the repository
+touched github.com/o/r)#7 <gh pr merge>
+acted State #7 in Some("o/r)")
+=====
+gh pr merge https://github.com/o/r/pull/7 \
+  --squash --delete-branch
+-----
+
+>>>>>
+# wrong: the merge is no receipt
+touched github.com/o/r#7 <gh pr merge>
+=====
+gh pr merge https://github.com/o/r/pull/7 --squash --body "fixes \"a b\""
+-----
+
+>>>>>
+# wrong: the merge is no receipt
+touched github.com/o/r#7 <gh pr merge>
+=====
+gh pr merge https://github.com/o/r/pull/7 --squash # it's done
+-----
+
+>>>>>
+# wrong: the merge is no receipt
+touched github.com/o/r#7 <gh pr merge>
+=====
+gh pr comment 7 -R o/r --body "5\" screen"
+-----
+
+>>>>>
+# wrong: said files it, touched doesn't watch it
+said github.com/o/r#7 title=None text="5\" screen"
+=====
+if gh pr checks https://github.com/o/r/pull/7; then gh pr merge https://github.com/o/r/pull/7 --squash; fi
+-----
+
+>>>>>
+# wrong: the merge, review or comment should be the reason
+touched github.com/o/r#7 <gh pr checks>
+acted State github.com/o/r#7
+=====
+while ! gh pr checks https://github.com/o/r/pull/7; do sleep 30; done; gh pr merge https://github.com/o/r/pull/7
+-----
+
+>>>>>
+# wrong: the merge, review or comment should be the reason
+touched github.com/o/r#7 <gh pr checks>
+acted State github.com/o/r#7
+=====
+gh pr view https://github.com/o/r/pull/7 && gh pr review https://github.com/o/r/pull/7 --approve
+-----
+
+>>>>>
+# wrong: the merge, review or comment should be the reason
+touched github.com/o/r#7 <gh pr view>
+acted State github.com/o/r#7
+=====
+gh pr checks https://github.com/o/r/pull/7 && gh pr comment https://github.com/o/r/pull/7 --body "ok"
+-----
+
+>>>>>
+# wrong: the merge, review or comment should be the reason
+touched github.com/o/r#7 <gh pr checks>
+said github.com/o/r#7 title=None text="ok"
+=====
+command git push
+>>>>>
+# wrong: a transparent wrapper
+nothing
+=====
+exec git push
+>>>>>
+# wrong: a transparent wrapper
+nothing
+=====
+nohup git push
+>>>>>
+# wrong: a transparent wrapper
+nothing
+=====
+builtin git push
+>>>>>
+# wrong: a transparent wrapper
+nothing
+=====
+time git push
+>>>>>
+touched github.com/o/r#99 <git push>
+pushed o/r:main
+=====
+timeout 60 git push
+>>>>>
+# wrong: a transparent wrapper
+nothing
+=====
+timeout 2m git push
+>>>>>
+# wrong: a transparent wrapper
+nothing
+=====
+env GIT_TRACE=1 git push
+>>>>>
+# wrong: a transparent wrapper
+nothing
+=====
+env git push
+>>>>>
+# wrong: a transparent wrapper
+nothing
+=====
+\git push
+>>>>>
+# wrong: a transparent wrapper
+nothing
+=====
+sudo git push
+>>>>>
+# gap: sudo
+nothing
+=====
+git -C dir push
+>>>>>
+touched github.com/o/r#99 <git push>
+pushed o/r:main
+=====
+git -c k=v push
+>>>>>
+touched github.com/o/r#99 <git push>
+pushed o/r:main
+=====
+git --work-tree x push
+>>>>>
+# wrong: a git global option's value read as the subcommand
+nothing
+=====
+git --git-dir x push
+>>>>>
+# wrong: a git global option's value read as the subcommand
+nothing
+=====
+git --git-dir=x push
+>>>>>
+touched github.com/o/r#99 <git push>
+pushed o/r:main
+=====
+git -p push
+>>>>>
+touched github.com/o/r#99 <git push>
+pushed o/r:main
+=====
+command gh pr view https://github.com/o/r/pull/7
+-----
+
+>>>>>
+# wrong: a transparent wrapper
+nothing
+=====
+timeout 30 gh pr merge https://github.com/o/r/pull/7
+-----
+
+>>>>>
+# wrong: a transparent wrapper
+nothing
+=====
+gh pr create --fill && gh pr view
+-----
+https://github.com/o/r/pull/12
+title:	t
+body:	follows https://github.com/o/r/pull/5
+>>>>>
+# wrong: gh pr create prints the created pull request first
+nothing
+=====
+gh pr create --title t --body b && gh pr view --json body
+-----
+https://github.com/o/r/pull/12
+{"body":"see https://github.com/o/r/pull/5"}
+>>>>>
+# wrong: gh pr create prints the created pull request first
+nothing
+=====
+gh pr merge --squash 7 -R o/r
+-----
+
+>>>>>
+# wrong: the number past a flag's value
+acted State #7 in Some("o/r")
+=====
+gh pr view -R o/r --json url 7
+-----
+
+>>>>>
+# wrong: the number past a flag's value
+nothing
+=====
+gh pr view --json url,state -R o/r 7
+-----
+
+>>>>>
+# wrong: the number past a flag's value
+nothing
+=====
+gh pr comment -R o/r --body "lgtm" 7
+-----
+
+>>>>>
+# wrong: the number past a flag's value
+nothing
+=====
+gh pr merge -s 7 -R o/r
+-----
+
+>>>>>
+# wrong: the number past a flag's value
+acted State #7 in Some("o/r")
+=====
+gh pr view 7 -R 'o/r x'
+-----
+
+>>>>>
+# wrong: not a repository name
+touched github.com/o/r x#7 <gh pr view>
+=====
+gh pr view 7 -R "o/r;x"
+-----
+
+>>>>>
+# wrong: not a repository name
+touched github.com/o/r;x#7 <gh pr view>
+=====
+echo $'it\'s' && git push
+>>>>>
+# wrong: ANSI-C quoting
+nothing
+=====
+echo $((1<<2))
+git push
+>>>>>
+# wrong: arithmetic, not a heredoc
+nothing
+=====
+f() { git push; }
+>>>>>
+nothing
+=====
+f() { git push; }; f
+>>>>>
+# wrong: a function's body
+nothing
+=====
+gh pr comment https://github.com/o/r/pull/7 --body "a" > /tmp/log
+-----
+
+>>>>>
+touched github.com/o/r#7 <gh pr comment>
+said github.com/o/r#7 title=None text="a"
+=====
+gh pr comment https://github.com/o/r/pull/7 --body "unclosed
+-----
+
+>>>>>
+# wrong: an unclosed quote can't be read
+touched github.com/o/r#7 <gh pr comment>
+said github.com/o/r#7 title=None text="unclosed"
+=====
+gh pr review https://github.com/o/r/pull/7 --approve 2>&1 | tail
+-----
+
+>>>>>
+touched github.com/o/r#7 <gh pr review --approve>
+acted State github.com/o/r#7
+=====
+acli jira workitem comment create --key AI-7 --body "done \"x\""
+-----
+
+>>>>>
+touched AI-7 <acli jira workitem comment create>
+said AI-7 title=None text="done \"x\""
+=====
+acli jira workitem transition --key AI-7 --status Done)
+-----
+
+>>>>>
+touched AI-7 <acli jira workitem>
+acted Status AI-7
+=====
+git push origin main 2>/dev/null
+>>>>>
+touched github.com/o/r#99 <git push>
+pushed o/r:main
+=====
+gh pr view https://github.com/o/r/pull/7 --json title -q '.title' | grep -c 'x'
+-----
+
+>>>>>
+touched github.com/o/r#7 <gh pr view>
+=====
+git push
+>>>>>
+touched github.com/o/r#99 <git push>
+pushed o/r:main
+=====
+git push -u origin HEAD
+>>>>>
+touched github.com/o/r#99 <git push>
+pushed o/r:main
+=====
+cd x && git push -u origin feat
+>>>>>
+touched github.com/o/r#99 <git push>
+pushed o/r:main
+=====
+git -C /repo push -u origin HEAD
+>>>>>
+touched github.com/o/r#99 <git push>
+pushed o/r:main
+=====
+git push 2>&1 | tail -5
+>>>>>
+touched github.com/o/r#99 <git push>
+pushed o/r:main
+=====
+(cd repo; git push)
+>>>>>
+# wrong: a push the shell runs
+nothing
+=====
+out=$(git push 2>&1)
+>>>>>
+touched github.com/o/r#99 <git push>
+pushed o/r:main
+=====
+{ git push; }
+>>>>>
+touched github.com/o/r#99 <git push>
+pushed o/r:main
+=====
+if git push; then echo ok; fi
+>>>>>
+touched github.com/o/r#99 <git push>
+pushed o/r:main
+=====
+if ! git push; then echo fail; fi
+>>>>>
+touched github.com/o/r#99 <git push>
+pushed o/r:main
+=====
+/usr/bin/git push
+>>>>>
+touched github.com/o/r#99 <git push>
+pushed o/r:main
+=====
+GIT_SSH_COMMAND='ssh -i k' git push origin main
+>>>>>
+touched github.com/o/r#99 <git push>
+pushed o/r:main
+=====
+git push origin main &
+>>>>>
+touched github.com/o/r#99 <git push>
+pushed o/r:main
+=====
+git push |& tail
+>>>>>
+touched github.com/o/r#99 <git push>
+pushed o/r:main
+=====
+git push \
+  origin main
+>>>>>
+touched github.com/o/r#99 <git push>
+pushed o/r:main
+=====
+git \
+  push origin main
+>>>>>
+# wrong: a push the shell runs
+nothing
+=====
+git --git-dir=/x/.git push
+>>>>>
+touched github.com/o/r#99 <git push>
+pushed o/r:main
+=====
+git --work-tree /x push
+>>>>>
+# wrong: a git global option's value read as the subcommand
+nothing
+=====
+git -c http.extraHeader=x push
+>>>>>
+touched github.com/o/r#99 <git push>
+pushed o/r:main
+=====
+bash -o pipefail -c 'git push'
+>>>>>
+# gap: -o takes a value
+nothing
+=====
+#CRLF
+cd x
+git push
+>>>>>
+touched github.com/o/r#99 <git push>
+pushed o/r:main
+=====
+git commit -m "fix; git push later" && echo done
+>>>>>
+nothing
+=====
+git commit -m "$(cat <<'EOF'
+fix
+git push
+EOF
+)"
+>>>>>
+nothing
+=====
+echo don't && git push
+>>>>>
+nothing
+=====
+# don't forget
+git push
+>>>>>
+touched github.com/o/r#99 <git push>
+pushed o/r:main
+=====
+git add -A && git commit -m "x" && git push
+>>>>>
+touched github.com/o/r#99 <git push>
+pushed o/r:main
+=====
+git push --force-with-lease
+>>>>>
+touched github.com/o/r#99 <git push>
+pushed o/r:main
+=====
+git push; gh pr create --fill
+-----
+To github.com:o/r.git
+ * [new branch]      feat -> feat
+https://github.com/o/r/pull/12
+>>>>>
+touched github.com/o/r#12 <gh pr create>
+pushed o/r:feat
+=====
+gh pr create --title "t" --body "$(cat <<'EOF'
+## Summary
+- don't break; git push origin x
+- see https://github.com/o/r/pull/5
+EOF
+)"
+-----
+https://github.com/o/r/pull/12
+>>>>>
+touched github.com/o/r#12 <gh pr create>
+said github.com/o/r#12 title=Some("t") text="t\n\n## Summary\n- don't break; git push origin x\n- see https://github.com/o/r/pull/5"
+=====
+gh pr create --fill
+-----
+https://github.com/o/r/pull/12
+>>>>>
+touched github.com/o/r#12 <gh pr create>
+=====
+cd repo && gh pr create --fill
+-----
+https://github.com/o/r/pull/12
+>>>>>
+touched github.com/o/r#12 <gh pr create>
+=====
+GH_TOKEN=x gh pr create --fill
+-----
+https://github.com/o/r/pull/12
+>>>>>
+touched github.com/o/r#12 <gh pr create>
+=====
+gh pr create \
+  --title "t" \
+  --body "b"
+-----
+https://github.com/o/r/pull/12
+>>>>>
+touched github.com/o/r#12 <gh pr create>
+said github.com/o/r#12 title=Some("t") text="t\n\nb"
+=====
+(cd repo && gh pr create --fill)
+-----
+https://github.com/o/r/pull/12
+>>>>>
+touched github.com/o/r#12 <gh pr create>
+=====
+git push -u origin feat && gh pr create --fill
+-----
+To github.com:o/r.git
+ * [new branch]      feat -> feat
+https://github.com/o/r/pull/12
+>>>>>
+touched github.com/o/r#12 <gh pr create>
+pushed o/r:feat
+=====
+gh pr create --fill 2>&1 | tail -1
+-----
+https://github.com/o/r/pull/12
+>>>>>
+touched github.com/o/r#12 <gh pr create>
+=====
+gh pr create --body "x; git push" --title t
+-----
+https://github.com/o/r/pull/12
+>>>>>
+touched github.com/o/r#12 <gh pr create>
+said github.com/o/r#12 title=Some("t") text="t\n\nx; git push"
+=====
+gh pr view https://github.com/o/r/pull/7
+>>>>>
+touched github.com/o/r#7 <gh pr view>
+=====
+GH_TOKEN=x gh pr view https://github.com/o/r/pull/7
+>>>>>
+touched github.com/o/r#7 <gh pr view>
+=====
+time gh pr view https://github.com/o/r/pull/7
+>>>>>
+touched github.com/o/r#7 <gh pr view>
+=====
+command gh pr view https://github.com/o/r/pull/7
+>>>>>
+# wrong: a transparent wrapper
+nothing
+=====
+\gh pr view https://github.com/o/r/pull/7
+>>>>>
+# wrong: a transparent wrapper
+nothing
+=====
+/opt/homebrew/bin/gh pr view https://github.com/o/r/pull/7
+>>>>>
+# gap: gh by path
+nothing
+=====
+sudo gh pr view https://github.com/o/r/pull/7
+>>>>>
+# gap: sudo
+nothing
+=====
+if gh pr checks https://github.com/o/r/pull/7; then gh pr merge https://github.com/o/r/pull/7 --squash; fi
+>>>>>
+# wrong: the merge, review or comment should be the reason
+touched github.com/o/r#7 <gh pr checks>
+touched github.com/o/r#99 <gh pr checks>
+acted State github.com/o/r#7
+=====
+gh pr merge https://github.com/o/r/pull/7 --squash --delete-branch
+>>>>>
+touched github.com/o/r#7 <gh pr merge>
+touched github.com/o/r#99 <gh pr merge>
+acted State github.com/o/r#7
+=====
+gh pr merge 7 --squash -R o/r
+>>>>>
+touched github.com/o/r#7 <gh pr merge>
+touched github.com/o/r#99 <gh pr merge>
+acted State #7 in Some("o/r")
+=====
+(gh pr merge 7 --squash -R o/r)
+>>>>>
+# wrong: `)` read into the repository
+touched github.com/o/r)#7 <gh pr merge>
+touched github.com/o/r#99 <gh pr merge>
+acted State #7 in Some("o/r)")
+=====
+gh pr merge 7 -R o/r)
+>>>>>
+# wrong: `)` read into the repository
+touched github.com/o/r)#7 <gh pr merge>
+touched github.com/o/r#99 <gh pr merge>
+acted State #7 in Some("o/r)")
+=====
+gh pr merge --repo o/r 7
+>>>>>
+touched github.com/o/r#7 <gh pr merge>
+touched github.com/o/r#99 <gh pr merge>
+acted State #7 in Some("o/r")
+=====
+gh pr merge --repo=o/r 7
+>>>>>
+touched github.com/o/r#7 <gh pr merge>
+touched github.com/o/r#99 <gh pr merge>
+acted State #7 in Some("o/r")
+=====
+gh pr view 7 -R o/r --json state
+>>>>>
+touched github.com/o/r#7 <gh pr view>
+=====
+gh pr view 7 --repo o/r --comments
+>>>>>
+touched github.com/o/r#7 <gh pr view>
+=====
+gh pr comment 7 -R o/r --body "see #8"
+>>>>>
+touched github.com/o/r#7 <gh pr comment>
+touched github.com/o/r#99 <gh pr comment>
+said github.com/o/r#7 title=None text="see #8"
+=====
+gh pr comment 7 --repo o/r -b "fixes 9"
+>>>>>
+touched github.com/o/r#7 <gh pr comment>
+touched github.com/o/r#99 <gh pr comment>
+said github.com/o/r#7 title=None text="fixes 9"
+=====
+gh pr comment https://github.com/o/r/pull/7 --body "lgtm"
+>>>>>
+touched github.com/o/r#7 <gh pr comment>
+touched github.com/o/r#99 <gh pr comment>
+said github.com/o/r#7 title=None text="lgtm"
+=====
+gh pr review 7 -R o/r --approve
+>>>>>
+touched github.com/o/r#7 <gh pr review --approve>
+touched github.com/o/r#99 <gh pr review --approve>
+acted State #7 in Some("o/r")
+=====
+gh pr review 7 -R o/r --approve --body "ok"
+>>>>>
+touched github.com/o/r#7 <gh pr review --approve>
+touched github.com/o/r#99 <gh pr review --approve>
+acted State #7 in Some("o/r")
+said github.com/o/r#7 title=None text="ok"
+=====
+gh pr review 7 -R o/r -a
+>>>>>
+touched github.com/o/r#7 <gh pr review --approve>
+touched github.com/o/r#99 <gh pr review --approve>
+acted State #7 in Some("o/r")
+=====
+gh pr review 7 -R o/r --comment -b "x"
+>>>>>
+touched github.com/o/r#7 <gh pr review --comment>
+touched github.com/o/r#99 <gh pr review --comment>
+said github.com/o/r#7 title=None text="x"
+=====
+gh pr review 7 -R o/r --request-changes -b "x"
+>>>>>
+touched github.com/o/r#7 <gh pr review --request-changes>
+touched github.com/o/r#99 <gh pr review --request-changes>
+acted State #7 in Some("o/r")
+said github.com/o/r#7 title=None text="x"
+=====
+gh pr review 7 -R o/r
+>>>>>
+nothing
+=====
+gh pr review https://github.com/o/r/pull/7 --approve
+>>>>>
+touched github.com/o/r#7 <gh pr review --approve>
+touched github.com/o/r#99 <gh pr review --approve>
+acted State github.com/o/r#7
+=====
+gh pr review https://github.com/o/r/pull/7
+>>>>>
+nothing
+=====
+gh pr checks 7 --repo o/r --watch
+>>>>>
+touched github.com/o/r#7 <gh pr checks>
+touched github.com/o/r#99 <gh pr checks>
+=====
+gh pr view 7 -R ghe.corp/o/r
+>>>>>
+nothing
+=====
+gh pr view 7 -R github.com/o/r
+>>>>>
+touched github.com/o/r#7 <gh pr view>
+=====
+gh pr view -R o/r 7
+>>>>>
+touched github.com/o/r#7 <gh pr view>
+=====
+gh pr view --json url -R o/r 7
+>>>>>
+# wrong: the number past a flag's value
+nothing
+=====
+gh pr view --json number,url --repo o/r
+>>>>>
+nothing
+=====
+gh pr list -R o/r
+>>>>>
+not worth reading
+=====
+gh pr edit 7 -R o/r --add-label x
+>>>>>
+touched github.com/o/r#7 <gh pr edit>
+touched github.com/o/r#99 <gh pr edit>
+=====
+gh pr ready 7 -R o/r
+>>>>>
+touched github.com/o/r#7 <gh pr ready>
+touched github.com/o/r#99 <gh pr ready>
+acted State #7 in Some("o/r")
+=====
+gh pr view feat -R o/r
+>>>>>
+nothing
+=====
+gh pr view "#7" -R o/r
+>>>>>
+touched github.com/o/r#7 <gh pr view>
+=====
+gh pr view 7 -R o/r && gh pr view 8 -R o/r
+>>>>>
+# gap: only the first of a verb run twice
+touched github.com/o/r#7 <gh pr view>
+=====
+bash -c 'gh pr view https://github.com/o/r/pull/7'
+>>>>>
+touched github.com/o/r#7 <gh pr view>
+=====
+bash -c 'gh pr merge 7 -R o/r'
+>>>>>
+# wrong: a -c string ends at its quote
+touched github.com/o/r#99 <gh pr merge>
+=====
+echo 'gh pr view https://github.com/o/r/pull/7'
+>>>>>
+nothing
+=====
+python x.py "gh pr comment https://github.com/o/r/pull/7"
+>>>>>
+nothing
+=====
+cat <<EOF | gh pr create --body-file -
+body https://github.com/o/r/pull/5
+EOF
+-----
+https://github.com/o/r/pull/12
+>>>>>
+touched github.com/o/r#12 <gh pr create>
+=====
+gh pr comment https://github.com/o/r/pull/7 --body-file - <<'EOF'
+hi; git push
+gh pr view https://github.com/o/r/pull/8
+EOF
+>>>>>
+touched github.com/o/r#7 <gh pr comment>
+touched github.com/o/r#99 <gh pr comment>
+=====
+acli jira workitem view ABC-12
+>>>>>
+touched ABC-12 <acli jira workitem>
+=====
+acli jira workitem comment create --key ABC-12 --body "x"
+>>>>>
+touched ABC-12 <acli jira workitem comment create>
+said ABC-12 title=None text="x"
+=====
+acli jira workitem transition --key ABC-12 --status Done
+>>>>>
+touched ABC-12 <acli jira workitem>
+acted Status ABC-12
+=====
+(acli jira workitem view ABC-12)
+>>>>>
+# wrong: `)` read into the key
+nothing
+=====
+echo hi && acli jira workitem view ABC-12 | jq .
+>>>>>
+touched ABC-12 <acli jira workitem>
+=====
+open https://x.atlassian.net/browse/ABC-12
+>>>>>
+touched ABC-12 <browse url>
+=====
+gh pr view 7 -R o/r # look
+>>>>>
+touched github.com/o/r#7 <gh pr view>
+=====
+gh pr merge 7 -R o/r --auto
+>>>>>
+touched github.com/o/r#7 <gh pr merge>
+touched github.com/o/r#99 <gh pr merge>
+=====
+for p in 1 2; do gh pr view https://github.com/o/r/pull/7; done
+>>>>>
+touched github.com/o/r#7 <gh pr view>
+=====
+while true; do gh pr checks https://github.com/o/r/pull/7 && break; sleep 5; done
+>>>>>
+touched github.com/o/r#7 <gh pr checks>
+touched github.com/o/r#99 <gh pr checks>
+=====
+case x in a) gh pr view https://github.com/o/r/pull/7;; esac
+>>>>>
+touched github.com/o/r#7 <gh pr view>
+=====
+f() { gh pr view https://github.com/o/r/pull/7; }; f
+>>>>>
+# wrong: a function's body
+nothing
+=====
+! gh pr view https://github.com/o/r/pull/7
+>>>>>
+touched github.com/o/r#7 <gh pr view>
+=====
+gh pr view https://github.com/o/r/pull/7 &
+>>>>>
+touched github.com/o/r#7 <gh pr view>
+=====
+gh pr view https://github.com/o/r/pull/7 |& head
+>>>>>
+touched github.com/o/r#7 <gh pr view>
+=====
+echo é && gh pr view https://github.com/o/r/pull/7 # ünïcödé ✓
+>>>>>
+touched github.com/o/r#7 <gh pr view>
+=====
+echo "a\"b; gh pr view https://github.com/o/r/pull/7"
+>>>>>
+nothing
+=====
+echo a\;gh pr view https://github.com/o/r/pull/7
+>>>>>
+nothing
+=====
+gh pr create --fill && gh pr view --web
+-----
+https://github.com/o/r/pull/12
+>>>>>
+touched github.com/o/r#12 <gh pr create>
+=====
+gh pr create --fill --base https://github.com/o/r/pull/5
+-----
+https://github.com/o/r/pull/12
+https://github.com/o/r/pull/5
+>>>>>
+touched github.com/o/r#12 <gh pr create>
+=====
+gh pr merge 7 --squash \
+  --delete-branch -R o/r
+>>>>>
+# wrong: a line continued with a backslash
+touched github.com/o/r#99 <gh pr merge>
+=====
+gh pr merge https://github.com/o/r/pull/7 \
+  --squash --delete-branch
+>>>>>
+# wrong: the merge is no receipt
+touched github.com/o/r#7 <gh pr merge>
+touched github.com/o/r#99 <gh pr merge>
+=====
+gh pr view \
+  https://github.com/o/r/pull/7
+>>>>>
+# wrong: a line continued with a backslash
+nothing
+=====
+x=$(gh pr view 7 -R o/r --json url)
+>>>>>
+touched github.com/o/r#7 <gh pr view>
+=====
+x=$(gh pr view -R o/r 7)
+>>>>>
+# wrong: `)` read into the number
+nothing
+=====
+gh pr merge --squash 7 -R o/r
+>>>>>
+# wrong: the number past a flag's value
+touched github.com/o/r#99 <gh pr merge>
+acted State #7 in Some("o/r")
+=====
+gh pr view 7 -R O/R
+>>>>>
+touched github.com/o/r#7 <gh pr view>
+=====
+cd /repo && git push -u origin HEAD 2>&1 | tail -20
+>>>>>
+touched github.com/o/r#99 <git push>
+pushed o/r:main
+=====
+git push origin HEAD:refs/heads/feat
+>>>>>
+touched github.com/o/r#99 <git push>
+pushed o/r:main
+=====
+GIT_TERMINAL_PROMPT=0 git push
+>>>>>
+touched github.com/o/r#99 <git push>
+pushed o/r:main
+=====
+git push && gh pr create --fill
+-----
+To github.com:o/r.git
+   1a2b3c4..5d6e7f8  main -> main
+https://github.com/o/r/pull/12
+>>>>>
+touched github.com/o/r#12 <gh pr create>
+pushed o/r:main
+=====
+gh pr create --fill; git push
+-----
+https://github.com/o/r/pull/12
+To github.com:o/r.git
+   1a2b3c4..5d6e7f8  main -> main
+>>>>>
+touched github.com/o/r#12 <gh pr create>
+pushed o/r:main
+=====
+for b in a b; do git push origin $b; done
+>>>>>
+touched github.com/o/r#99 <git push>
+pushed o/r:main
+=====
+git push origin feat && (gh pr view --json url)
+>>>>>
+touched github.com/o/r#99 <git push>
+pushed o/r:main
+=====
+echo "<<EOF" && git push
+>>>>>
+touched github.com/o/r#99 <git push>
+pushed o/r:main
+=====
+cat <<< "x" && git push
+>>>>>
+touched github.com/o/r#99 <git push>
+pushed o/r:main
+=====
+cat <<EOF
+body
+EOF
+git push
+>>>>>
+touched github.com/o/r#99 <git push>
+pushed o/r:main
+=====
+cat <<'EOF' > f.md
+it's here; git push
+EOF
+gh pr create --body-file f.md
+-----
+https://github.com/o/r/pull/12
+>>>>>
+touched github.com/o/r#12 <gh pr create>
+=====
+cat > f.md <<EOF
+it's here
+EOF
+git push
+>>>>>
+touched github.com/o/r#99 <git push>
+pushed o/r:main
+=====
+git push # it's done
+>>>>>
+# wrong: a push the shell runs
+nothing
+=====
+git push    # don't
+gh pr view https://github.com/o/r/pull/7
+>>>>>
+touched github.com/o/r#7 <gh pr view>
+=====
+make test && git push || echo "push failed; it's ok"
+>>>>>
+touched github.com/o/r#99 <git push>
+pushed o/r:main
+=====
+echo x | tee >(git push)
+>>>>>
+# gap: process substitution
+nothing
+=====
+[ -n "$X" ] && git push
+>>>>>
+touched github.com/o/r#99 <git push>
+pushed o/r:main
+=====
+[[ $X == y ]] && git push
+>>>>>
+touched github.com/o/r#99 <git push>
+pushed o/r:main
+=====
+git push origin "$(git branch --show-current)"
+>>>>>
+touched github.com/o/r#99 <git push>
+pushed o/r:main
+=====
+git -C "$(pwd)" push
+>>>>>
+touched github.com/o/r#99 <git push>
+pushed o/r:main
+=====
+echo ok;git push
+>>>>>
+touched github.com/o/r#99 <git push>
+pushed o/r:main
+=====
+echo ok&&git push
+>>>>>
+touched github.com/o/r#99 <git push>
+pushed o/r:main
+=====
+true||git push
+>>>>>
+touched github.com/o/r#99 <git push>
+pushed o/r:main
+=====
+gh pr create --fill && gh pr view --json url
+-----
+https://github.com/o/r/pull/12
+{"url":"https://github.com/o/r/pull/12"}
+>>>>>
+touched github.com/o/r#12 <gh pr create>
+=====
+gh pr create --fill
+-----
+https://github.com/o/r/pull/12
+https://github.com/o/r/pull/12
+>>>>>
+touched github.com/o/r#12 <gh pr create>
+=====
+gh pr create --fill && gh pr view
+-----
+https://github.com/o/r/pull/12
+title:	t
+body:	Follow-up to https://github.com/o/r/pull/5
+url:	https://github.com/o/r/pull/12
+>>>>>
+# wrong: gh pr create prints the created pull request first
+nothing
+=====
+gh pr create --fill 2>&1
+-----
+Warning: 2 uncommitted changes
+
+Creating pull request for feat into main in o/r
+
+https://github.com/o/r/pull/12
+>>>>>
+touched github.com/o/r#12 <gh pr create>
+=====
+gh pr create --title t --body "Stacked on https://github.com/o/r/pull/5"
+-----
+https://github.com/o/r/pull/12
+>>>>>
+touched github.com/o/r#12 <gh pr create>
+said github.com/o/r#12 title=Some("t") text="t\n\nStacked on https://github.com/o/r/pull/5"
+=====
+gh pr create --fill
+-----
+a pull request for branch "feat" into branch "main" already exists:
+https://github.com/o/r/pull/12
+>>>>>
+touched github.com/o/r#12 <gh pr create>
+=====
+gh pr create --fill --repo o/r
+-----
+https://github.com/o/r/pull/12
+>>>>>
+touched github.com/o/r#12 <gh pr create>

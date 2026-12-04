@@ -11,6 +11,9 @@ use iriq::Extractor;
 
 mod shell;
 
+#[cfg(test)]
+mod corpus;
+
 /// What a positional argument turned out to mean.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
