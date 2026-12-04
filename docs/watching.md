@@ -1446,9 +1446,10 @@ pull request named by a bare number](#not-built-and-what-would-change-that).
   changed is the only reason an item row is rewritten.
 - `--who`, like `--mine`, is bounded by `--since` and `--until`: involved in
   that window. It matches actors only, never a transition's text, which names
-  a check or an emoji as often as a person. A merge or draft toggle no
-  transition dates is dated no later than the item's latest row, so a first
-  reading of an old pull request doesn't make it recent.
+  a check or an emoji as often as a person. A merge or draft toggle is dated
+  by GitHub's `mergedAt` or the toggle's `createdAt`, asked in the same query;
+  failing that, by the transition, and failing that, no later than the item's
+  latest row, so a first reading of an old pull request doesn't make it recent.
 - `PRAGMA user_version` counts the steps of a migration ladder. A write
   applies the missing steps inside its `BEGIN IMMEDIATE`, re-reading the
   version under the lock, so two processes never both migrate. A file newer
@@ -1459,10 +1460,14 @@ pull request named by a bare number](#not-built-and-what-would-change-that).
   it; a file no Inkling has written (version 0) reads as an empty index. A file this process
   can't write, or one in a directory it can't write, is opened immutable: WAL
   would otherwise create `-wal` and `-shm` with the file's read-only mode, and
-  they would outlive a fix to its permissions.
+  they would outlive a fix to its permissions. A write skips such a file for
+  the same reason, and a read-only sidecar counts as a read-only file.
+- Something at the path that isn't a regular file is refused by reads and
+  writes alike: opening a FIFO waits forever.
 - A write that fails is only logged, so `inkling status` probes for one: a
-  write rolled back, which a read-only file, a dropped table or a full disk
-  refuses. It also says when the index was last written, which is how a hook
+  write rolled back, which a read-only file or sidecar, a dropped table or a
+  full disk refuses. With no file yet, it checks the directory the first write
+  would create it in, so an index that can never fill doesn't read as empty. It also says when the index was last written, which is how a hook
   that stopped running shows.
 - `recall.db` sits beside the watch store in use, as the server's files do, so
   a scratch `--watches` never writes into the live index.
@@ -1479,7 +1484,8 @@ pull request named by a bare number](#not-built-and-what-would-change-that).
 - `--mine` means a session did or wrote something on it. It does not mean
   watched it, because nearly everything is watched. With `--since` or
   `--until`, it means the session did it within that window: "what were we
-  working on yesterday" is what we did yesterday.
+  working on yesterday" is what we did yesterday. `--session` narrows what a
+  hit says was done, and by whom, to that session.
 - Activity is what happened, not when a watch was last read. A pull request
   the server polls every minute while nothing moves didn't happen yesterday.
   An item counts in a window if it was first seen there or has a log row
