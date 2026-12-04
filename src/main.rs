@@ -242,7 +242,6 @@ enum Command {
         /// Words to look for in titles, keys and what a session wrote. Any
         /// may match; parts of words do too, case-insensitively. A link to a
         /// pull request or Slack message finds it. None lists by time.
-        #[arg(allow_hyphen_values = true)]
         words: Vec<String>,
         /// Only what moved at or after this: a duration back from now
         /// (`2d`, `6h`), `today`, `yesterday`, a date or an RFC 3339 time.
