@@ -129,12 +129,27 @@ impl Recall {
         Ok(connection)
     }
 
-    /// Open for reading only. A file that isn't there yet is an empty index.
+    /// Open for reading only: a read never creates, converts or migrates the
+    /// file. `None` when there is no index yet — no file, or one no build of
+    /// Inkling has written.
     fn open_read(&self) -> Result<Option<Connection>, String> {
         if !self.path.exists() {
             return Ok(None);
         }
-        self.open().map(Some)
+        let (connection, version) = match read_only(&self.path, false) {
+            Err(rusqlite::Error::SqliteFailure(ref e, _))
+                if e.extended_code == rusqlite::ffi::SQLITE_READONLY_DIRECTORY =>
+            {
+                read_only(&self.path, true)
+            }
+            other => other,
+        }
+        .map_err(|e| e.to_string())?;
+        match version {
+            0 => Ok(None),
+            v if v > MIGRATIONS.len() as i64 => Err(too_new(v)),
+            _ => Ok(Some(connection)),
+        }
     }
 
     /// What one poll read: every reference's title and standing, baselines
@@ -331,6 +346,30 @@ impl Recall {
     }
 }
 
+/// A read-only connection and the file's version. `immutable` reads a WAL
+/// file whose `-shm` can't be created — in a directory nobody can write, so
+/// nobody is writing — at the cost of anything left in its `-wal`.
+fn read_only(path: &Path, immutable: bool) -> rusqlite::Result<(Connection, i64)> {
+    use rusqlite::OpenFlags;
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI;
+    let mut uri = String::from("file:");
+    for c in path.to_string_lossy().chars() {
+        match c {
+            '%' => uri.push_str("%25"),
+            '?' => uri.push_str("%3f"),
+            '#' => uri.push_str("%23"),
+            c => uri.push(c),
+        }
+    }
+    if immutable {
+        uri.push_str("?immutable=1");
+    }
+    let connection = Connection::open_with_flags(uri, flags)?;
+    connection.busy_timeout(BUSY)?;
+    let version = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    Ok((connection, version))
+}
+
 /// Bring the file up to the end of `ladder`, or refuse one already past it.
 fn migrate(connection: &mut Connection, ladder: &[&str]) -> Result<(), String> {
     let latest = ladder.len() as i64;
@@ -359,11 +398,13 @@ fn newer(connection: &Connection, latest: i64) -> Result<i64, String> {
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .map_err(|e| e.to_string())?;
     match version > latest {
-        true => Err(format!(
-            "recall.db was written by a newer version ({version}); leaving it alone"
-        )),
+        true => Err(too_new(version)),
         false => Ok(version),
     }
+}
+
+fn too_new(version: i64) -> String {
+    format!("recall.db was written by a newer version ({version}); leaving it alone")
 }
 
 /// A file only its owner can read or write.
@@ -1490,6 +1531,32 @@ mod tests {
         migrate(&mut connection, &ladder).unwrap();
         let error = migrate(&mut connection, &ladder[..1]).unwrap_err();
         assert!(error.contains("newer version"), "{error}");
+    }
+
+    #[test]
+    fn reading_some_other_database_leaves_it_as_it_was() {
+        let (_dir, recall) = scratch();
+        Connection::open(recall.path())
+            .unwrap()
+            .execute_batch("CREATE TABLE other (x); INSERT INTO other VALUES (1);")
+            .unwrap();
+        let before = std::fs::read(recall.path()).unwrap();
+        assert_eq!(recall.search(&query(&["x"])).unwrap(), vec![]);
+        assert_eq!(recall.summary().unwrap(), None);
+        assert_eq!(std::fs::read(recall.path()).unwrap(), before);
+        assert!(!Path::new(&format!("{}-wal", recall.path().display())).exists());
+    }
+
+    #[test]
+    fn an_index_in_a_directory_it_cannot_write_still_reads() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, recall) = scratch();
+        recall.readings(Utc::now(), &[(pr(1), sighting("Frozen", State::Open))], &[]);
+        let mode = |m| std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(m));
+        mode(0o500).unwrap();
+        let found = recall.search(&query(&["frozen"]));
+        mode(0o700).unwrap();
+        assert_eq!(found.unwrap().len(), 1);
     }
 
     #[test]
