@@ -200,16 +200,14 @@ fn scan(line: &str, offset: usize, depth: usize, found: &mut Found) {
                         continue;
                     }
                 }
-                b';' | b'|' => {
+                // `>|`, `2>&1`, `<&3` and `&>` redirect; they don't separate.
+                b'|' | b'&' if i > 0 && b[i - 1] == b'>' => code.end(line, i, offset, depth, found),
+                b'&' if i > 0 && b[i - 1] == b'<' || b.get(i + 1) == Some(&b'>') => {
+                    code.end(line, i, offset, depth, found)
+                }
+                b';' | b'|' | b'&' => {
                     code.end(line, i, offset, depth, found);
                     code.separate(i, offset, found);
-                }
-                b'&' => {
-                    code.end(line, i, offset, depth, found);
-                    // `2>&1` and `>&2` redirect; they don't separate.
-                    if i == 0 || !matches!(b[i - 1], b'<' | b'>') {
-                        code.separate(i, offset, found);
-                    }
                 }
                 // A here-string: its word is an argument, not a delimiter.
                 b'<' if line[i..].starts_with("<<<") => {
@@ -380,8 +378,8 @@ impl Word {
     }
 }
 
-/// The words of one simple command, up to the end of its shell segment or a
-/// redirection. Not a shell: enough quoting to read a body back, and the one
+/// The words of one simple command, up to the end of its shell segment, less
+/// its redirections and their targets. Not a shell: enough quoting to read a body back, and the one
 /// heredoc form agents write bodies with — `--body "$(cat <<'EOF'` … `EOF` …
 /// `)"`. `None` for a quote never closed, whose words can't be told apart.
 pub(crate) fn words(command: &str) -> Option<Vec<Word>> {
@@ -390,9 +388,15 @@ pub(crate) fn words(command: &str) -> Option<Vec<Word>> {
     let mut word = String::new();
     let mut started = false;
     let mut opaque = false;
+    // The next word is a redirection's target.
+    let mut target = false;
     let mut i = 0;
-    let finish = |out: &mut Vec<Word>, word: &mut String, started: &mut bool, opaque: &mut bool| {
-        if *started {
+    let finish = |out: &mut Vec<Word>,
+                  word: &mut String,
+                  started: &mut bool,
+                  opaque: &mut bool,
+                  target: &mut bool| {
+        if *started && !std::mem::take(target) {
             out.push(match *opaque {
                 true => Word::Opaque,
                 false => Word::Literal(std::mem::take(word)),
@@ -405,15 +409,20 @@ pub(crate) fn words(command: &str) -> Option<Vec<Word>> {
     while i < chars.len() {
         let c = chars[i];
         match c {
-            '\n' | ';' | '|' | '&' => break,
-            '<' | '>' => {
+            '<' | '>' | '&' if c != '&' || chars.get(i + 1) == Some(&'>') => {
                 // `2>&1`: the digits were a file descriptor, not a word.
                 if !opaque && word.chars().all(|c| c.is_ascii_digit()) {
                     started = false;
                 }
-                break;
+                finish(&mut out, &mut word, &mut started, &mut opaque, &mut target);
+                i = redirection(&chars, i);
+                target = true;
+                continue;
             }
-            ' ' | '\t' | '\r' => finish(&mut out, &mut word, &mut started, &mut opaque),
+            '\n' | ';' | '|' | '&' => break,
+            ' ' | '\t' | '\r' => {
+                finish(&mut out, &mut word, &mut started, &mut opaque, &mut target)
+            }
             // A line continued: no character, and no word.
             '\\' if chars.get(i + 1) == Some(&'\n') => i += 1,
             '\\' => {
@@ -513,8 +522,24 @@ pub(crate) fn words(command: &str) -> Option<Vec<Word>> {
         }
         i += 1;
     }
-    finish(&mut out, &mut word, &mut started, &mut opaque);
+    finish(&mut out, &mut word, &mut started, &mut opaque, &mut target);
     Some(out)
+}
+
+/// Where a redirection operator starting at `at` ends: `>`, `>>`, `<`, `<<`,
+/// `<<<`, `<>`, `>|`, `&>`, `&>>`, `>&` and `<&`. Its target is the next word.
+fn redirection(chars: &[char], mut at: usize) -> usize {
+    if chars[at] == '&' {
+        at += 1;
+    }
+    at += chars[at..]
+        .iter()
+        .take_while(|c| matches!(c, '<' | '>'))
+        .count();
+    if chars.get(at) == Some(&'|') && chars[at - 1] == '>' || chars.get(at) == Some(&'&') {
+        at += 1;
+    }
+    at
 }
 
 /// `$(cat <<'EOF'` at `at`: the heredoc's body, and where its `)` is. `None`
@@ -646,8 +671,13 @@ mod tests {
                 "a $X \"$(b)\" `c`",
                 Some(vec![lit("a"), Word::Opaque, Word::Opaque, Word::Opaque]),
             ),
-            ("a 2>&1 b", Some(vec![lit("a")])),
-            ("a >out b", Some(vec![lit("a")])),
+            ("a 2>&1 b", Some(vec![lit("a"), lit("b")])),
+            ("a >out b", Some(vec![lit("a"), lit("b")])),
+            (
+                "a &>> \"$f\" b <<<'c d' e >|f 3<&- g",
+                Some(vec![lit("a"), lit("b"), lit("e"), lit("g")]),
+            ),
+            ("a2>x b", Some(vec![lit("a2"), lit("b")])),
             ("a \\\n  b", Some(vec![lit("a"), lit("b")])),
             ("a $'b\\'c\\n'", Some(vec![lit("a"), lit("b'c\n")])),
             ("a $'b", None),

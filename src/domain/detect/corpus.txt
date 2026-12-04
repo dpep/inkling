@@ -1245,3 +1245,76 @@ EOF
 echo done
 >>>>>
 nothing
+=====
+gh pr view 2>/dev/null https://github.com/o/r/pull/5
+-----
+
+>>>>>
+touched github.com/o/r#5 <gh pr view>
+=====
+gh pr merge 2>/dev/null https://github.com/o/r/pull/5
+-----
+
+>>>>>
+touched github.com/o/r#5 <gh pr merge>
+acted State github.com/o/r#5
+=====
+gh pr merge > out.log 2>&1 --squash https://github.com/o/r/pull/5
+-----
+
+>>>>>
+touched github.com/o/r#5 <gh pr merge>
+acted State github.com/o/r#5
+=====
+gh pr view &>/dev/null https://github.com/o/r/pull/5
+-----
+
+>>>>>
+touched github.com/o/r#5 <gh pr view>
+=====
+gh pr view >| out https://github.com/o/r/pull/5
+-----
+
+>>>>>
+touched github.com/o/r#5 <gh pr view>
+=====
+gh pr merge <<< y https://github.com/o/r/pull/5
+-----
+
+>>>>>
+touched github.com/o/r#5 <gh pr merge>
+acted State github.com/o/r#5
+=====
+gh pr merge "https://github.com/o/r/pull/5" 2>&1 | tee log
+-----
+
+>>>>>
+touched github.com/o/r#5 <gh pr merge>
+acted State github.com/o/r#5
+=====
+gh pr merge 2>&1
+-----
+
+>>>>>
+acted State branch current in None
+=====
+gh pr merge 7 -R o/r 2>err
+-----
+
+>>>>>
+touched github.com/o/r#7 <gh pr merge>
+acted State #7 in Some("o/r")
+=====
+gh pr merge >"$log" 7 -R o/r
+-----
+
+>>>>>
+touched github.com/o/r#7 <gh pr merge>
+acted State #7 in Some("o/r")
+=====
+gh pr create --title t 2>err.log --body b
+-----
+https://github.com/o/r/pull/12
+>>>>>
+touched github.com/o/r#12 <gh pr create>
+said github.com/o/r#12 title=Some("t") text="t\n\nb"

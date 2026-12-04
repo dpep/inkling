@@ -327,13 +327,13 @@ mod tests {
     }
 
     #[test]
-    fn a_redirection_ends_the_words() {
+    fn a_redirection_is_no_word() {
         let said = said(
             "gh pr create --title Recall 2>out.log --body Why",
             created().as_ref(),
             &hosts(),
         );
-        assert_eq!(said[0].text, "Recall");
+        assert_eq!(said[0].text, "Recall\n\nWhy");
     }
 
     #[test]
