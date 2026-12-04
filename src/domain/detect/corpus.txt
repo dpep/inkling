@@ -1354,3 +1354,37 @@ acted State github.com/o/r#5
 command -v git push
 >>>>>
 nothing
+=====
+bash -c "gh pr comment https://github.com/o/r/pull/5 --body \"hi there\""
+-----
+
+>>>>>
+touched github.com/o/r#5 <gh pr comment>
+said github.com/o/r#5 title=None text="hi there"
+=====
+bash -c "gh pr comment https://github.com/o/r/pull/5 --body \"a; git push\""
+>>>>>
+touched github.com/o/r#5 <gh pr comment>
+touched github.com/o/r#99 <gh pr comment>
+said github.com/o/r#5 title=None text="a; git push"
+=====
+bash -c "gh pr comment https://github.com/o/r/pull/5 --body \"cost \\\$5\""
+-----
+
+>>>>>
+touched github.com/o/r#5 <gh pr comment>
+said github.com/o/r#5 title=None text="cost $5"
+=====
+bash -c 'gh pr comment https://github.com/o/r/pull/5 --body "a \"b\""'
+-----
+
+>>>>>
+touched github.com/o/r#5 <gh pr comment>
+said github.com/o/r#5 title=None text="a \"b\""
+=====
+bash -c "sh -c 'gh pr comment https://github.com/o/r/pull/5 --body \"hi there\"'"
+-----
+
+>>>>>
+touched github.com/o/r#5 <gh pr comment>
+said github.com/o/r#5 title=None text="hi there"

@@ -458,8 +458,8 @@ fn created(command: &str, output: &str, hosts: &[String]) -> Option<Reference> {
 /// words can't be told apart.
 pub(crate) fn run(command: &str, verb: &str) -> Option<Vec<Word>> {
     let verb: Vec<&str> = verb.split(' ').collect();
-    shell::commands(command).into_iter().find_map(|range| {
-        let words = shell::words(&command[range])?;
+    shell::commands(command).into_iter().find_map(|text| {
+        let words = shell::words(&text)?;
         let words = shell::unwrapped(&words);
         let named = words.len() >= verb.len()
             && words.iter().zip(&verb).enumerate().all(|(i, (word, v))| {
@@ -737,7 +737,7 @@ fn is_push(command: &str) -> bool {
     might_push(command)
         && shell::commands(command)
             .into_iter()
-            .any(|range| runs_push(&command[range]))
+            .any(|text| runs_push(&text))
 }
 
 /// The gate's half of `is_push`: substrings only.

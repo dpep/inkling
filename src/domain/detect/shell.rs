@@ -15,18 +15,26 @@ const RESERVED: [&str; 10] = [
 /// Shells whose `-c` string is itself a command line.
 const SHELLS: [&str; 4] = ["sh", "bash", "zsh", "dash"];
 
+use std::borrow::Cow;
 use std::ops::Range;
 
 /// How deep `bash -c "sh -c '…'"` is followed.
 const MAX_DEPTH: usize = 4;
 
-/// Where each command word in `line` starts, to where its simple command
-/// ends: a separator, a newline, a comment, the `)` or backtick closing it,
-/// or the end of the `-c` string it is in. In order of where they start.
-pub(super) fn commands(line: &str) -> Vec<Range<usize>> {
+/// The text of each simple command in `line`, from its command word to where
+/// it ends: a separator, a newline, a comment, the `)` or backtick closing
+/// it, or the end of the `-c` string it is in. In order of where they start.
+pub(super) fn commands(line: &str) -> Vec<Cow<'_, str>> {
+    found(line)
+        .into_iter()
+        .map(|(range, text)| text.map_or(Cow::Borrowed(&line[range]), Cow::Owned))
+        .collect()
+}
+
+fn found(line: &str) -> Found {
     let mut found = Vec::new();
     scan(line, 0, 0, &mut found);
-    found.sort_by_key(|range| range.start);
+    found.sort_by_key(|(range, _)| range.start);
     found
 }
 
@@ -152,9 +160,23 @@ impl Code {
                 let quoted = text.len() >= 2
                     && (text.starts_with('\'') && text.ends_with('\'')
                         || text.starts_with('"') && text.ends_with('"'));
-                if quoted && depth < MAX_DEPTH {
-                    let inner = &text[1..text.len() - 1];
-                    scan(inner, offset + word.start + 1, depth + 1, found);
+                let at = offset + word.start + 1;
+                match quoted && depth < MAX_DEPTH {
+                    false => {}
+                    true if text.starts_with('\'') => {
+                        scan(&text[1..text.len() - 1], at, depth + 1, found)
+                    }
+                    // What the shell runs is the string with its quoting
+                    // undone, so that is what is read.
+                    true => {
+                        let inner = unescaped(&text[1..text.len() - 1]);
+                        let mut nested = Vec::new();
+                        scan(&inner, 0, depth + 1, &mut nested);
+                        found.extend(nested.into_iter().map(|(range, text)| {
+                            let text = text.unwrap_or_else(|| inner[range.clone()].to_string());
+                            (at + range.start..at + range.start, Some(text))
+                        }));
+                    }
                 }
                 Shell::No
             }
@@ -166,11 +188,37 @@ impl Code {
     fn separate(&mut self, at: usize, offset: usize, found: &mut Found) {
         self.expect = true;
         self.shell = Shell::No;
-        found.extend(self.starts.drain(..).map(|start| start..offset + at));
+        found.extend(
+            self.starts
+                .drain(..)
+                .map(|start| (start..offset + at, None)),
+        );
     }
 }
 
-type Found = Vec<Range<usize>>;
+/// Where each simple command starts and ends in the line scanned, or for one
+/// in a double-quoted `-c` string, where it starts and its unquoted text.
+type Found = Vec<(Range<usize>, Option<String>)>;
+
+/// A double-quoted string's text as the shell reads it: a backslash before
+/// `$`, `` ` ``, `"`, `\` or a newline is dropped, with the newline.
+fn unescaped(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match (c, chars.clone().next()) {
+            ('\\', Some('\n')) => {
+                chars.next();
+            }
+            ('\\', Some(next @ ('$' | '`' | '"' | '\\'))) => {
+                out.push(next);
+                chars.next();
+            }
+            (c, _) => out.push(c),
+        }
+    }
+    out
+}
 
 fn scan(line: &str, offset: usize, depth: usize, found: &mut Found) {
     let b = line.as_bytes();
@@ -613,9 +661,9 @@ mod tests {
     use super::*;
 
     fn command_starts(line: &str) -> Vec<usize> {
-        commands(line)
+        found(line)
             .into_iter()
-            .map(|range| range.start)
+            .map(|(range, _)| range.start)
             .collect()
     }
 
@@ -668,11 +716,21 @@ mod tests {
             ("a 2>&1 | b", vec!["a 2>&1", "b"]),
             ("cat <<EOF\nx\nEOF\nc", vec!["cat <<EOF", "c"]),
             ("a \"$(b", vec!["a \"$(b", "b"]),
+            (
+                r#"bash -c "a \"b; c\" && d""#,
+                vec![r#"bash -c "a \"b; c\" && d""#, r#"a "b; c""#, "d"],
+            ),
+            (
+                r#"bash -c "sh -c 'a \"b\"'""#,
+                vec![
+                    r#"bash -c "sh -c 'a \"b\"'""#,
+                    r#"sh -c 'a "b"'"#,
+                    r#"a "b""#,
+                ],
+            ),
         ] {
-            let found: Vec<&str> = commands(line)
-                .into_iter()
-                .map(|range| line[range].trim())
-                .collect();
+            let commands = commands(line);
+            let found: Vec<&str> = commands.iter().map(|text| text.trim()).collect();
             assert_eq!(found, expected, "{line}");
         }
     }
