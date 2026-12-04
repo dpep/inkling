@@ -20,6 +20,10 @@
   or `echo '{"command":"git push"}' | …` no longer registers a watch as if run. A command counts
   only where the shell runs it: after `;`, `&&`, `|`, a newline or `$(`, outside quotes, or inside
   `bash -c '…'`.
+- **A merge spelled across lines is still the session's own.** `gh pr merge <url> \` continued
+  onto a second line, a `--body` with an escaped `\"` in it, a trailing `# it's done` comment, or
+  the merge inside `(…)` or `bash -c '…'` is a receipt like any other, so the session isn't pushed
+  the merge it just ran. A pull request or `--repo` given as a variable is no receipt.
 - **`inkling status` shows the recall index**: items, what sessions wrote, since when, size and
   when it was last written, or why it can't be written.
 - **Each command run by hand logs one `ran` line**: the command, which flags were given (names, never

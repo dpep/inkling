@@ -49,29 +49,29 @@ pushed o/r:main
 >>>>>
 # wrong: `)` read into the repository
 touched github.com/o/r)#7 <gh pr merge>
-acted State #7 in Some("o/r)")
+acted State #7 in Some("o/r")
 =====
 gh pr merge https://github.com/o/r/pull/7 \
   --squash --delete-branch
 -----
 
 >>>>>
-# wrong: the merge is no receipt
 touched github.com/o/r#7 <gh pr merge>
+acted State github.com/o/r#7
 =====
 gh pr merge https://github.com/o/r/pull/7 --squash --body "fixes \"a b\""
 -----
 
 >>>>>
-# wrong: the merge is no receipt
 touched github.com/o/r#7 <gh pr merge>
+acted State github.com/o/r#7
 =====
 gh pr merge https://github.com/o/r/pull/7 --squash # it's done
 -----
 
 >>>>>
-# wrong: the merge is no receipt
 touched github.com/o/r#7 <gh pr merge>
+acted State github.com/o/r#7
 =====
 gh pr comment 7 -R o/r --body "5\" screen"
 -----
@@ -616,14 +616,14 @@ acted State #7 in Some("o/r")
 # wrong: `)` read into the repository
 touched github.com/o/r)#7 <gh pr merge>
 touched github.com/o/r#99 <gh pr merge>
-acted State #7 in Some("o/r)")
+acted State #7 in Some("o/r")
 =====
 gh pr merge 7 -R o/r)
 >>>>>
 # wrong: `)` read into the repository
 touched github.com/o/r)#7 <gh pr merge>
 touched github.com/o/r#99 <gh pr merge>
-acted State #7 in Some("o/r)")
+acted State #7 in Some("o/r")
 =====
 gh pr merge --repo o/r 7
 >>>>>
@@ -771,6 +771,7 @@ bash -c 'gh pr merge 7 -R o/r'
 >>>>>
 # wrong: a -c string ends at its quote
 touched github.com/o/r#99 <gh pr merge>
+acted State #7 in Some("o/r")
 =====
 echo 'gh pr view https://github.com/o/r/pull/7'
 >>>>>
@@ -892,13 +893,14 @@ gh pr merge 7 --squash \
 >>>>>
 # wrong: a line continued with a backslash
 touched github.com/o/r#99 <gh pr merge>
+acted State #7 in Some("o/r")
 =====
 gh pr merge https://github.com/o/r/pull/7 \
   --squash --delete-branch
 >>>>>
-# wrong: the merge is no receipt
 touched github.com/o/r#7 <gh pr merge>
 touched github.com/o/r#99 <gh pr merge>
+acted State github.com/o/r#7
 =====
 gh pr view \
   https://github.com/o/r/pull/7

@@ -403,6 +403,21 @@ fn created(command: &str, output: &str, hosts: &[String]) -> Option<Reference> {
     fresh.next().is_none().then_some(one)
 }
 
+/// The words after `verb` where the shell runs it as a command, to where that
+/// command ends; `None` where it doesn't, or its words can't be told apart.
+fn run(command: &str, verb: &str) -> Option<Vec<Word>> {
+    let verb: Vec<&str> = verb.split(' ').collect();
+    shell::commands(command).into_iter().find_map(|range| {
+        let mut words = shell::words(&command[range])?;
+        let named = words.len() >= verb.len()
+            && words
+                .iter()
+                .zip(&verb)
+                .all(|(word, v)| word.literal() == Some(v));
+        named.then(|| words.split_off(verb.len()))
+    })
+}
+
 /// Where `verb` is run as a command, rather than quoted inside one: in
 /// command position, as `shell` defines it. A hook payload or commit message
 /// that mentions `gh pr view <url>` is not a command about that pull request.
@@ -567,15 +582,21 @@ pub fn acted(
     let mut current = Some(current_branch);
     let mut branch: Option<String> = None;
     for step in &MOVES {
-        let Some(at) = run_at(command, step.verb) else {
-            continue;
-        };
-        let Some(words) = words(&command[at + step.verb.len()..]) else {
+        let Some(words) = run(command, step.verb) else {
             continue;
         };
         let (mut flags, mut positional, mut repo) = (Vec::new(), Vec::new(), None);
-        let mut words = words.into_iter();
+        // A pull request or repository only the shell knows names nothing.
+        let mut unknown = false;
+        let mut words = words.into_iter().map(|word| match word {
+            Word::Literal(text) => Some(text),
+            Word::Opaque => None,
+        });
         while let Some(word) = words.next() {
+            let Some(word) = word else {
+                unknown = true;
+                continue;
+            };
             if !word.starts_with('-') || word == "-" {
                 positional.push(word);
                 continue;
@@ -585,16 +606,17 @@ pub fn acted(
                 None => (word, None),
             };
             let value = match step.values.contains(&flag.as_str()) {
-                true => value.or_else(|| words.next()),
+                true => value.or_else(|| words.next().flatten()),
                 false => None,
             };
             if REPO.contains(&flag.as_str()) {
+                unknown |= value.is_none();
                 repo = value;
             }
             flags.push(flag);
         }
         let given = |list: &[&str]| flags.iter().any(|f| list.contains(&f.as_str()));
-        if given(step.refuses) || !(step.needs.is_empty() || given(step.needs)) {
+        if unknown || given(step.refuses) || !(step.needs.is_empty() || given(step.needs)) {
             continue;
         }
         let named = match positional.as_slice() {
@@ -615,14 +637,14 @@ pub fn acted(
             axis: Axis::State,
         });
     }
-    if let Some(at) = run_at(command, TRANSITION)
-        && let Some(words) = words(&command[at + TRANSITION.len()..])
-    {
-        let mut words = words.into_iter();
+    if let Some(words) = run(command, TRANSITION) {
+        let mut words = words.iter().map(Word::literal);
         while let Some(word) = words.next() {
-            let keys = match word.split_once('=') {
-                Some(("--key" | "-k", keys)) => keys.to_string(),
-                _ if word == "--key" || word == "-k" => words.next().unwrap_or_default(),
+            let keys = match word.and_then(|word| word.split_once('=')) {
+                Some(("--key" | "-k", keys)) => keys,
+                _ if matches!(word, Some("--key" | "-k")) => {
+                    words.next().flatten().unwrap_or_default()
+                }
                 _ => continue,
             };
             for key in keys.split(',').filter_map(|key| parse_jira(key.trim())) {
@@ -1741,9 +1763,13 @@ mod acted_tests {
                 "gh pr merge -R dpep/inkling '#3'",
                 vec![number(3, Some("dpep/inkling"))],
             ),
+            // Unquoted, `#3` is a comment: gh is given no pull request.
             (
                 "gh pr merge --repo=dpep/inkling #3",
-                vec![number(3, Some("dpep/inkling"))],
+                vec![Named::Branch {
+                    branch: "current".into(),
+                    repo: Some("dpep/inkling".into()),
+                }],
             ),
             (
                 "gh pr merge https://github.com/dpep/inkling/pull/3",
@@ -1790,6 +1816,9 @@ mod acted_tests {
             // Two pull requests named, or a quote never closed.
             "gh pr merge 3 4",
             "gh pr close 3 -c \"unterminated",
+            // Named by what only the shell knows.
+            "gh pr merge \"$PR\" --squash",
+            "gh pr merge 3 -R \"$REPO\"",
             // Not run, only mentioned.
             "git commit -m \"gh pr merge 3\"",
             "cat <<END\ngh pr merge 3\nEND",
