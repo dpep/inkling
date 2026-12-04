@@ -1442,8 +1442,10 @@ pull request named by a bare number](#not-built-and-what-would-change-that).
   version under the lock, so two processes never both migrate. A file newer
   than the build is left alone, as `watches.json` is.
 - Reads open the file read-only, so they never create, convert or migrate it;
-  a file no Inkling has written reads as an empty index. In a directory nobody
-  can write, where WAL has no `-shm` to create, a read opens it immutable.
+  a file no Inkling has written reads as an empty index. A file this process
+  can't write, or one in a directory it can't write, is opened immutable: WAL
+  would otherwise create `-wal` and `-shm` with the file's read-only mode, and
+  they would outlive a fix to its permissions.
 - A write that fails is only logged, so `inkling status` probes for one: a
   write rolled back, which a read-only file, a dropped table or a full disk
   refuses. It also says when the index was last written, which is how a hook

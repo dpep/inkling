@@ -134,7 +134,11 @@ impl Recall {
         if !self.path.exists() {
             return Ok(None);
         }
-        let (connection, version) = match read_only(&self.path, false) {
+        // A file this process can't write gets no sidecars either: SQLite
+        // would create them with the file's mode, and they would stay
+        // read-only after the file's permissions were fixed.
+        let immutable = !writable(&self.path);
+        let (connection, version) = match read_only(&self.path, immutable) {
             Err(rusqlite::Error::SqliteFailure(ref e, _))
                 if e.extended_code == rusqlite::ffi::SQLITE_READONLY_DIRECTORY =>
             {
@@ -368,6 +372,9 @@ impl Recall {
     /// failure, so without this nobody would see an index that stopped
     /// filling.
     fn unwritable(&self) -> Option<String> {
+        if !writable(&self.path) {
+            return Some("the file is read-only".into());
+        }
         let probe = || -> rusqlite::Result<()> {
             let connection = Connection::open_with_flags(
                 &self.path,
@@ -399,6 +406,11 @@ impl Recall {
         };
         search(&connection, query).map_err(|e| self.unreadable(e))
     }
+}
+
+/// Whether this process may write `path`, asked without changing it.
+fn writable(path: &Path) -> bool {
+    std::fs::OpenOptions::new().write(true).open(path).is_ok()
 }
 
 /// A read-only connection and the file's version. `immutable` reads a WAL
@@ -1376,7 +1388,7 @@ mod tests {
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o400)).unwrap()
         });
         assert!(
-            read_only.as_ref().is_some_and(|e| e.contains("readonly")),
+            read_only.as_ref().is_some_and(|e| e.contains("read-only")),
             "{read_only:?}"
         );
         let dropped = unwritable(&|path| {
@@ -1717,6 +1729,27 @@ mod tests {
         migrate(&mut connection, &ladder).unwrap();
         let error = migrate(&mut connection, &ladder[..1]).unwrap_err();
         assert!(error.contains("newer version"), "{error}");
+    }
+
+    #[test]
+    fn reading_a_read_only_index_leaves_nothing_behind_to_fix() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_dir, recall) = scratch();
+        recall.readings(Utc::now(), &[(pr(1), sighting("One", State::Open))], &[]);
+        let mode = |m| std::fs::set_permissions(recall.path(), std::fs::Permissions::from_mode(m));
+        mode(0o400).unwrap();
+        assert_eq!(recall.search(&query(&["one"])).unwrap().len(), 1);
+        let summary = recall.summary().unwrap().unwrap();
+        assert!(summary.unwritable.is_some());
+        for suffix in ["-wal", "-shm"] {
+            let sidecar = format!("{}{suffix}", recall.path().display());
+            assert!(!Path::new(&sidecar).exists(), "a read created {sidecar}");
+        }
+        // Fixing the file's permissions is the whole fix.
+        mode(0o600).unwrap();
+        assert_eq!(recall.summary().unwrap().unwrap().unwritable, None);
+        recall.readings(Utc::now(), &[(pr(2), sighting("Two", State::Open))], &[]);
+        assert_eq!(recall.search(&query(&[])).unwrap().len(), 2);
     }
 
     #[test]
