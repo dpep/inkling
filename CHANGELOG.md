@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 — 2026-12-03
 
 **Upgrading.** Nothing to do: `watches.json` is unchanged, and `recall.db` is created on its first
 write. Update the Claude Code plugin to get the skill's recall section.
