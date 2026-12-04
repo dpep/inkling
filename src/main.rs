@@ -240,14 +240,16 @@ enum Command {
     /// what comes back. Prints nothing and exits 0 when nothing matches.
     Recall {
         /// Words to look for in titles, keys and what a session wrote. Any
-        /// may match; parts of words do too, case-insensitively. None lists
-        /// by time.
+        /// may match; parts of words do too, case-insensitively. A link to a
+        /// pull request or Slack message finds it. None lists by time.
+        #[arg(allow_hyphen_values = true)]
         words: Vec<String>,
         /// Only what moved at or after this: a duration back from now
         /// (`2d`, `6h`), `today`, `yesterday`, a date or an RFC 3339 time.
         #[arg(long, value_parser = parse_when)]
         since: Option<DateTime<Utc>>,
-        /// Only what moved before this, in the same forms as --since.
+        /// Only what moved before this, in the same forms as --since. A
+        /// date means the start of that day.
         #[arg(long, value_parser = parse_when)]
         until: Option<DateTime<Utc>>,
         /// Only what this person commented on, replied to or moved: a login,
@@ -264,8 +266,9 @@ enum Command {
         /// Only what this session did; a prefix of its id will do.
         #[arg(long, conflicts_with = "mine")]
         session: Option<String>,
-        /// At most this many results.
-        #[arg(long, default_value_t = 50)]
+        /// At most this many results; says so on stderr when there were more.
+        #[arg(long, default_value_t = 50,
+              value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..))]
         limit: usize,
         /// Emit the results as a JSON array.
         #[arg(long)]
@@ -479,7 +482,8 @@ fn run(cli: &Cli) -> Result<i32, String> {
             }
             return logs(&directory, *lines, grep.as_deref(), *follow);
         }
-        // Reads one local file; no config involved.
+        // Reads one local file; the config only for GitHub hosts, and a broken
+        // one mustn't stop a search.
         Command::Recall {
             words,
             since,
@@ -492,17 +496,34 @@ fn run(cli: &Cli) -> Result<i32, String> {
             json,
             ndjson,
         } => {
+            let hosts = Config::load(&path).unwrap_or_default().github.hosts;
             let query = inkling::recall::Query {
-                words: words.clone(),
+                words: recall_words(words, &hosts)?,
                 since: *since,
                 until: *until,
-                who: who.clone(),
+                who: present("--who", who.as_deref().map(|w| w.trim_start_matches('@')))?,
                 source: source.clone(),
                 mine: *mine,
-                session: session.clone(),
-                limit: *limit,
+                session: present("--session", session.as_deref())?,
+                // One more than asked for, to tell whether there were more.
+                limit: limit + 1,
             };
-            let hits = recall_store(&cli.common).search(&query)?;
+            if let (Some(since), Some(until)) = (since, until)
+                && until <= since
+            {
+                return Err("--until must be after --since".into());
+            }
+            let recall = recall_store(&cli.common);
+            let mut hits = recall.search(&query)?;
+            if hits.len() > *limit {
+                hits.truncate(*limit);
+                eprintln!("inkling: more than {limit} results; narrow the search or raise --limit");
+            }
+            if hits.is_empty() && !matches!(recall.summary(), Ok(Some(s)) if s.items > 0) {
+                eprintln!(
+                    "inkling: the recall index is empty; it fills as readings and the post-tool hook run"
+                );
+            }
             recall_out(&hits, *json, *ndjson)?;
             return Ok(0);
         }
@@ -2225,12 +2246,10 @@ fn parse_when_at(arg: &str, now: DateTime<chrono::Local>) -> Result<DateTime<Utc
 /// pushed `inkling:` line or break the layout.
 fn recall_out(hits: &[inkling::recall::Hit], json: bool, ndjson: bool) -> Result<(), String> {
     if json {
-        if !hits.is_empty() {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(hits).map_err(|e| e.to_string())?
-            );
-        }
+        println!(
+            "{}",
+            serde_json::to_string_pretty(hits).map_err(|e| e.to_string())?
+        );
         return Ok(());
     }
     if ndjson {
@@ -2239,7 +2258,12 @@ fn recall_out(hits: &[inkling::recall::Hit], json: bool, ndjson: bool) -> Result
         }
         return Ok(());
     }
-    for line in recall_lines(hits, terminal_width()) {
+    // Piped, nobody's screen sets the width: a reader gets whole titles.
+    let width = match std::io::IsTerminal::is_terminal(&std::io::stdout()) {
+        true => terminal_width(),
+        false => usize::MAX,
+    };
+    for line in recall_lines(hits, width) {
         println!("{line}");
     }
     Ok(())
@@ -2320,6 +2344,31 @@ fn serve_args(common: &Common) -> Vec<String> {
         }
     }
     args
+}
+
+/// The words to search for, a link turned into the key recall files it under.
+/// Words given but all blank are refused: an empty shell variable shouldn't
+/// turn a search into a listing.
+fn recall_words(words: &[String], hosts: &[String]) -> Result<Vec<String>, String> {
+    use inkling::domain::detect::{Target, parse_target};
+    if !words.is_empty() && words.iter().all(|word| word.trim().is_empty()) {
+        return Err("the words are blank; give none to list by time".into());
+    }
+    Ok(words
+        .iter()
+        .map(|word| match parse_target(word, hosts) {
+            Ok(Target::Reference(reference)) if word.contains("://") => reference.key(),
+            _ => word.clone(),
+        })
+        .collect())
+}
+
+/// A filter's value, refused when given blank: `--who ""` would match anyone.
+fn present(flag: &str, value: Option<&str>) -> Result<Option<String>, String> {
+    match value.map(str::trim) {
+        Some("") => Err(format!("{flag}: blank; leave it out to match anyone")),
+        other => Ok(other.map(str::to_string)),
+    }
 }
 
 /// One line on the recall index: how much it holds, since when, and where.
@@ -3240,8 +3289,8 @@ mod tests {
 
     use super::{
         Config, HookEvent, HookInput, captured, classify, ellipsize, finished_already,
-        inside_bridge, news, noticed, parse_when_at, payload, recall_lines, swallowing, unread,
-        wait_targets, watch_target, watch_targets, within,
+        inside_bridge, news, noticed, parse_when_at, payload, present, recall_lines, recall_words,
+        swallowing, unread, wait_targets, watch_target, watch_targets, within,
     };
     use chrono::{DateTime, TimeDelta, Utc};
     use inkling::adapters::watches_json::Watches;
@@ -4317,6 +4366,30 @@ mod tests {
         assert!(today <= now.with_timezone(&Utc));
         assert!(parse_when_at("2026-12-01", now).is_ok());
         assert!(parse_when_at("last tuesday", now).is_err());
+    }
+
+    #[test]
+    fn a_link_is_recalled_by_the_key_it_is_filed_under() {
+        let hosts = vec!["github.com".to_string()];
+        let words =
+            |w: &[&str]| recall_words(&w.iter().map(|w| w.to_string()).collect::<Vec<_>>(), &hosts);
+        assert_eq!(
+            words(&["https://github.com/dpep/inkling/pull/35", "recall"]).unwrap(),
+            vec!["github.com/dpep/inkling#35", "recall"]
+        );
+        assert_eq!(words(&["#35"]).unwrap(), vec!["#35"]);
+        assert!(words(&[]).unwrap().is_empty());
+        assert!(words(&["", " "]).is_err());
+    }
+
+    #[test]
+    fn a_blank_filter_is_refused_rather_than_matching_anyone() {
+        assert!(present("--who", Some(" ")).is_err());
+        assert_eq!(present("--who", None).unwrap(), None);
+        assert_eq!(
+            present("--who", Some("sarah")).unwrap().as_deref(),
+            Some("sarah")
+        );
     }
 
     #[test]

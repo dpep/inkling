@@ -6,8 +6,8 @@
   reading's title and state, who commented and when, and every transition. It also covers what
   this machine's sessions did (opened, pushed, viewed, merged, posted) and wrote: a pull request's
   title and body, including the `--body "$(cat <<'EOF' …)"` form, plus comments, reviews and Slack
-  posts. Filter with `--since`, `--until`, `--who`, `--source`, `--mine` and `--session`; add
-  `--json` or `--ndjson` for scripts. No new upstream reads, and no one else's prose is stored.
+  posts. Search by words or a link, filter with `--since`, `--until`, `--who`, `--source`, `--mine`
+  and `--session`, cap with `--limit`; add `--json` or `--ndjson` for scripts. No new upstream reads, and no one else's prose is stored.
   The index is `recall.db` beside `watches.json`, moved with `--recall`. It starts empty and fills
   as readings and the `post-tool` hook run.
 - **`inkling status` shows the recall index**: items, what sessions wrote, since when, size.

@@ -543,11 +543,13 @@ fn search(connection: &Connection, query: &Query) -> rusqlite::Result<Vec<Hit>> 
         false => Some(matching(connection, &query.words)?),
     };
 
-    // Activity is what happened, not when it was last read: a watch the
-    // server polls every minute while nothing moves didn't happen yesterday.
+    // Activity is what happened, not when it was read: a watch polled every
+    // minute while nothing moves didn't happen yesterday, and a PR first read
+    // today whose last comment is a year old didn't happen today. Only
+    // something with no history at all falls back to when it was first seen.
     let mut sql = String::from(
         "SELECT key, kind, url, title, state, first_seen,
-                max(first_seen, coalesce((SELECT max(at) FROM log WHERE log.key = items.key), ''))
+                coalesce((SELECT max(at) FROM log WHERE log.key = items.key), first_seen)
          FROM items WHERE 1",
     );
     let mut args: Vec<rusqlite::types::Value> = Vec::new();
@@ -566,7 +568,8 @@ fn search(connection: &Connection, query: &Query) -> rusqlite::Result<Vec<Hit>> 
         let u = bind(query.until.map(stamp).unwrap_or_else(|| "9999".into()));
         within = format!(" AND at >= {s} AND at < {u}");
         sql.push_str(&format!(
-            " AND ((first_seen >= {s} AND first_seen < {u})
+            " AND ((first_seen >= {s} AND first_seen < {u}
+                    AND NOT EXISTS (SELECT 1 FROM log WHERE log.key = items.key))
                    OR EXISTS (SELECT 1 FROM log WHERE log.key = items.key{within}))"
         ));
     }
@@ -1047,6 +1050,35 @@ mod tests {
             keys(&hits),
             vec!["github.com/dpep/inkling#2", "github.com/dpep/inkling#1"]
         );
+        let since = recall
+            .search(&Query {
+                since: Some(window),
+                ..query(&[])
+            })
+            .unwrap();
+        assert!(since.is_empty(), "{since:?}");
+    }
+
+    #[test]
+    fn read_late_is_dated_by_what_happened() {
+        let (_dir, recall) = scratch();
+        let mut old = sighting("Merged long ago", State::Merged);
+        old.discussion = Some(Discussion {
+            remarks: vec![Remark {
+                id: "IC_1".into(),
+                at: "2024-04-29T10:00:00Z".parse().unwrap(),
+                by: "@sarah".into(),
+                lines: 0,
+                body: true,
+                approval: false,
+            }],
+            total: 1,
+            complete_after: None,
+        });
+        let window = Utc::now() - chrono::TimeDelta::hours(1);
+        recall.readings(&[(pr(1), old)], &[]);
+        let hits = recall.search(&query(&[])).unwrap();
+        assert_eq!(hits[0].last_activity, "2024-04-29T10:00:00Z");
         let since = recall
             .search(&Query {
                 since: Some(window),

@@ -406,18 +406,22 @@ inkling recall web services             # any word, parts of words, any case
 inkling recall --since yesterday --mine # what our sessions worked on
 inkling recall --who sarah --source github
 inkling recall --session 1f3a --json    # --ndjson too
+inkling recall https://github.com/acme/api/pull/7   # a link finds what it names
 ```
 
 `--since` and `--until` take `2d`, `today`, `yesterday`, a date or an RFC 3339
-time. Each result gives:
+time; a date means the start of that day, so `--until` excludes it. Results are
+ordered by when something last happened, not when Inkling read it, and stop at
+`--limit` (50), saying so on stderr when there were more. Each result gives:
 
 - the reference, URL, state and title;
 - what your sessions did with it;
 - who was involved;
 - up to three excerpts, with the match in `[brackets]`.
 
-If nothing matches, it prints nothing and exits 0. With `--since`, `--mine` means what your
-sessions did in that window. `inkling status` shows how much the index holds.
+If nothing matches, it prints nothing (`[]` with `--json`) and exits 0; an index that is still empty
+says so on stderr. With `--since`, `--mine` means what your sessions did in that window. `inkling
+status` shows how much the index holds.
 
 The CLI only narrows by time, person and words. Deciding what is relevant is up
 to whoever asks; the plugin's skill teaches Claude to search wide and judge for
