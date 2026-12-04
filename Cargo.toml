@@ -29,6 +29,7 @@ clap = { version = "4.6.6", features = ["derive"] }
 humantime = "2"
 iriq = { version = "0.34", default-features = false }
 libc = "0.2.189"
+rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

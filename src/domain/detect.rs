@@ -83,7 +83,7 @@ pub fn parse_target(arg: &str, hosts: &[String]) -> Result<Target, String> {
 ///
 /// Uppercase only, which is how Jira itself writes keys — accepting `eng-1`
 /// would swallow channel handles of the same shape.
-fn parse_jira(arg: &str) -> Option<Reference> {
+pub(crate) fn parse_jira(arg: &str) -> Option<Reference> {
     let key = match arg.split_once("/browse/") {
         Some((site, tail)) if site.to_lowercase().contains("atlassian.net") => {
             tail.split(['/', '?', '#']).next()?
@@ -286,7 +286,7 @@ pub fn touched(command: &str, output: &str, hosts: &[String]) -> Vec<(Reference,
 /// start of a shell segment (after any `VAR=value`), and not in a heredoc's
 /// body. A hook payload or commit message that mentions `gh pr view <url>`
 /// is not a command about that pull request.
-fn run_at(command: &str, verb: &str) -> Option<usize> {
+pub(crate) fn run_at(command: &str, verb: &str) -> Option<usize> {
     let mut heredoc: Option<&str> = None;
     let mut offset = 0;
     for line in command.split_inclusive('\n') {

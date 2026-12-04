@@ -119,3 +119,29 @@ user installs into their workspace.
 
 **Revisit when** the bridge's cost or flakiness shows up for Slack watches —
 `inkling logs -g polled` counts `slack=` reads, and failures land beside them.
+
+## Recall: the rest of the spec
+
+**2026-12-04.** V1 of `inkling recall` ([watching.md](watching.md#recall))
+shipped narrower than its spec. Each cut below is safe while recall stores only
+the session's own words.
+
+- **What a session read.** This means the output of `gh pr view --comments`,
+  `gh pr checks` and `acli jira workitem view`, plus the Slack read tools added
+  to the `PostToolUse` matcher. All of it is other people's prose. It needs
+  redaction first (Launder, once it is on crates.io) and an argument in
+  watching.md. The matcher has a cost too: it would spawn a process on every
+  Slack read.
+- **A `people` table** mapping handles to display names. `--who` matches
+  whatever spelling the log holds today, `@login` or a Slack name.
+- **Edits and deletions.** Inkling never sees comment text, so it can't see the
+  text change or go away.
+- **Retention.** No `[recall] retention` setting. Rows are small; revisit when
+  someone's file is big enough to notice.
+- **Highlighted excerpts beyond `[brackets]`**, and recall counts in
+  `inkling status`.
+- **Semantic search** (sqlite-vec plus local embeddings). Revisit only once an
+  agent judging relevance on the results feels too limited.
+
+**Revisit when** a recall that should have found something didn't, because the
+words were only in something the session read.

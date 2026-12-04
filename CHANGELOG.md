@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **`inkling recall`** searches a local index of everything Inkling has seen. That covers each
+  reading's title and state, who commented and when, and every transition. It also covers what
+  this machine's sessions did (opened, pushed, viewed, merged, posted) and wrote: a pull request's
+  title and body, including the `--body "$(cat <<'EOF' …)"` form, plus comments, reviews and Slack
+  posts. Filter with `--since`, `--until`, `--who`, `--source`, `--mine` and `--session`; add
+  `--json` or `--ndjson` for scripts. No new upstream reads, and no one else's prose is stored.
+  The index is `recall.db` beside `watches.json`, moved with `--recall`. It starts empty and fills
+  as readings and the `post-tool` hook run.
+
 ## 0.4.2 — 2026-11-20
 
 - **A session isn't pushed what it just did.** When a session merges, closes, reopens, readies or

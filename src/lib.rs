@@ -11,6 +11,7 @@ pub mod domain;
 pub mod obs;
 pub mod ports;
 pub mod push;
+pub mod recall;
 pub mod secret;
 pub mod serve;
 pub mod subprocess;

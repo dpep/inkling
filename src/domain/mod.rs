@@ -3,6 +3,7 @@
 
 pub mod detect;
 pub mod model;
+pub mod said;
 pub mod slack;
 pub mod wait;
 pub mod watch;
