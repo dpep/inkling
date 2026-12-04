@@ -751,8 +751,40 @@ pub struct Hit {
     pub did: Vec<String>,
     /// The sessions that did it.
     pub sessions: Vec<String>,
-    /// Where the words matched, the match in `[brackets]`.
-    pub excerpts: Vec<String>,
+    /// Where the words matched.
+    pub excerpts: Vec<Excerpt>,
+}
+
+/// Where words matched, and what that text is: a title is the thing's name,
+/// a session's words are what it wrote.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Excerpt {
+    pub field: Field,
+    /// The match in `[brackets]`, a few words either side.
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Field {
+    Title,
+    /// What a session wrote.
+    Wrote,
+    /// The reference itself: a repository, an issue key, a channel.
+    Key,
+    /// A transition's detail.
+    Event,
+}
+
+impl Field {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Field::Title => "title",
+            Field::Wrote => "wrote",
+            Field::Key => "key",
+            Field::Event => "event",
+        }
+    }
 }
 
 /// How many excerpts a hit carries.
@@ -929,12 +961,12 @@ fn text(row: &rusqlite::Row, i: usize) -> rusqlite::Result<Option<String>> {
 fn matching(
     connection: &Connection,
     words: &[String],
-) -> rusqlite::Result<BTreeMap<String, (f64, Vec<String>)>> {
-    let mut found: BTreeMap<String, (f64, Vec<String>)> = BTreeMap::new();
-    let mut keep = |key: String, rank: f64, excerpt: String| {
+) -> rusqlite::Result<BTreeMap<String, (f64, Vec<Excerpt>)>> {
+    let mut found: BTreeMap<String, (f64, Vec<Excerpt>)> = BTreeMap::new();
+    let mut keep = |key: String, rank: f64, excerpt: Excerpt| {
         let entry = found.entry(key).or_insert((rank, Vec::new()));
         entry.0 = entry.0.min(rank);
-        if entry.1.len() < EXCERPTS && !entry.1.contains(&excerpt) {
+        if entry.1.len() < EXCERPTS && !entry.1.iter().any(|e| e.text == excerpt.text) {
             entry.1.push(excerpt);
         }
     };
@@ -948,43 +980,72 @@ fn matching(
             .map(|word| format!("\"{}\"", word.replace('"', "\"\"")))
             .collect::<Vec<_>>()
             .join(" OR ");
-        let mut statement = connection
-            .prepare("SELECT key, rank, body FROM search WHERE search MATCH ?1 ORDER BY rank")?;
+        let mut statement = connection.prepare(
+            "SELECT search.key, search.rank, search.body, log.kind
+             FROM search LEFT JOIN log ON log.id = search.log
+             WHERE search MATCH ?1 ORDER BY search.rank",
+        )?;
         let rows = statement.query_map([expression], |row| {
             Ok((
                 text(row, 0)?.unwrap_or_default(),
                 row.get::<_, f64>(1)?,
                 text(row, 2)?.unwrap_or_default(),
+                text(row, 3)?,
             ))
         })?;
         for row in rows {
-            let (key, rank, body) = row?;
-            // `snippet` counts trigrams, not words, so its excerpts are a
-            // dozen characters: cut them here instead, around the first word
-            // that is there.
-            let lower = body.to_lowercase();
-            let word = long
-                .iter()
-                .find(|word| lower.contains(&word.to_lowercase()))
-                .map_or("", |word| word.as_str());
-            keep(key, rank, around(&body, word));
+            let (key, rank, body, kind) = row?;
+            keep(key, rank, excerpt(&body, kind.as_deref(), &long));
         }
     }
     for word in short {
-        let mut statement =
-            connection.prepare("SELECT key, body FROM search WHERE body LIKE ?1 ESCAPE '\\'")?;
+        let mut statement = connection.prepare(
+            "SELECT search.key, search.body, log.kind
+             FROM search LEFT JOIN log ON log.id = search.log
+             WHERE search.body LIKE ?1 ESCAPE '\\'",
+        )?;
         let rows = statement.query_map([format!("%{}%", like(word))], |row| {
             Ok((
                 text(row, 0)?.unwrap_or_default(),
                 text(row, 1)?.unwrap_or_default(),
+                text(row, 2)?,
             ))
         })?;
         for row in rows {
-            let (key, body) = row?;
-            keep(key, 0.0, around(&body, word));
+            let (key, body, kind) = row?;
+            keep(key, 0.0, excerpt(&body, kind.as_deref(), &[word]));
         }
     }
     Ok(found)
+}
+
+/// The excerpt of an indexed `body` around the first of `words` it holds.
+/// `kind` is the log row's, or `None` for an item's own row: its title, then
+/// its reference on the last line.
+///
+/// `snippet` counts trigrams, not words, so its excerpts are a dozen
+/// characters: cut them here instead.
+fn excerpt(body: &str, kind: Option<&str>, words: &[&String]) -> Excerpt {
+    let first = |text: &str| {
+        let lower = text.to_lowercase();
+        words
+            .iter()
+            .find(|word| lower.contains(&word.to_lowercase()))
+            .map(|word| word.as_str())
+    };
+    let (field, part) = match kind {
+        Some(kind::EVENT) => (Field::Event, body),
+        Some(_) => (Field::Wrote, body),
+        None => match body.rsplit_once('\n') {
+            Some((title, _)) if first(title).is_some() => (Field::Title, title),
+            Some((_, key)) => (Field::Key, key),
+            None => (Field::Key, body),
+        },
+    };
+    Excerpt {
+        field,
+        text: around(part, first(part).unwrap_or("")),
+    }
 }
 
 /// Six words either side of the first place `word` occurs, the match in
@@ -1117,6 +1178,51 @@ mod tests {
         hits.iter().map(|hit| hit.reference.as_str()).collect()
     }
 
+    fn excerpts(hit: &Hit) -> Vec<(Field, &str)> {
+        hit.excerpts
+            .iter()
+            .map(|e| (e.field, e.text.as_str()))
+            .collect()
+    }
+
+    #[test]
+    fn an_excerpt_says_which_field_matched() {
+        let (_dir, recall) = scratch();
+        recall.readings(
+            Utc::now(),
+            &[(pr(1), sighting("Speed up the build", State::Open))],
+            &[event(pr(1), "lint failed on rustfmt")],
+        );
+        recall.notes(
+            Utc::now(),
+            "s",
+            &[Note::Said {
+                reference: pr(1),
+                action: "wrote".into(),
+                title: None,
+                text: "Speed up the build by caching".into(),
+            }],
+        );
+        let hits = recall
+            .search(&query(&["inkling", "rustfmt", "caching"]))
+            .unwrap();
+        let mut found = excerpts(&hits[0]);
+        found.sort_by_key(|(_, text)| *text);
+        assert_eq!(
+            found,
+            vec![
+                (Field::Wrote, "Speed up the build by [caching]"),
+                (Field::Key, "github.com/dpep/[inkling]#1"),
+                (Field::Event, "lint failed on [rustfmt]"),
+            ]
+        );
+        let json = serde_json::to_value(&hits[0].excerpts[0]).unwrap();
+        assert!(
+            json["field"].is_string() && json["text"].is_string(),
+            "{json}"
+        );
+    }
+
     #[test]
     fn the_bundled_sqlite_has_a_trigram_index() {
         // If a rusqlite upgrade ever drops FTS5 or trigram, fail here rather
@@ -1168,8 +1274,8 @@ mod tests {
         );
         assert_eq!(hits[0].state, "open");
         assert_eq!(
-            hits[0].excerpts,
-            vec!["Rewrite the web [services] client github.com/dpep/inkling#1"]
+            excerpts(&hits[0]),
+            vec![(Field::Title, "Rewrite the web [services] client")]
         );
     }
 
@@ -1201,8 +1307,8 @@ mod tests {
         let hits = recall.search(&query(&["CI"])).unwrap();
         assert_eq!(keys(&hits), vec!["github.com/dpep/inkling#1"]);
         assert_eq!(
-            hits[0].excerpts,
-            vec!["Speed up [CI] on arm github.com/dpep/inkling#1"]
+            excerpts(&hits[0]),
+            vec![(Field::Title, "Speed up [CI] on arm")]
         );
     }
 
@@ -1252,7 +1358,10 @@ mod tests {
         assert_eq!(keys(&hits), vec!["github.com/dpep/inkling#1"]);
         assert_eq!(hits[0].did, vec!["opened", "wrote"]);
         assert_eq!(hits[0].sessions, vec!["session-abc"]);
-        assert_eq!(hits[0].excerpts, vec!["Adds a REST [endpoint] for the API"]);
+        assert_eq!(
+            excerpts(&hits[0]),
+            vec![(Field::Wrote, "Adds a REST [endpoint] for the API")]
+        );
         assert_eq!(hits[0].title, "Recall", "a reading's title wins");
 
         let mine = recall

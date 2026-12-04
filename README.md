@@ -422,7 +422,8 @@ ordered by when something last happened, not when Inkling read it, and stop at
 - the reference, URL, state and title;
 - what your sessions did with it;
 - who was involved;
-- up to three excerpts, with the match in `[brackets]`.
+- up to three excerpts, each saying where the words matched (`title`, `wrote`,
+  `key` or `event`), with the match in `[brackets]`.
 
 If nothing matches, it prints nothing (`[]` with `--json`) and exits 0; an index that is still empty
 says so on stderr. With `--since`, `--mine` means what your sessions did in that window. `inkling

@@ -2339,7 +2339,8 @@ fn recall_lines(hits: &[inkling::recall::Hit], width: usize) -> Vec<String> {
             ));
         }
         for excerpt in &hit.excerpts {
-            lines.push(ellipsize(&format!("    > {}", flat(excerpt)), width));
+            let (field, text) = (excerpt.field.as_str(), flat(&excerpt.text));
+            lines.push(ellipsize(&format!("    > {field}: {text}"), width));
         }
     }
     lines
@@ -4520,7 +4521,10 @@ mod tests {
             people: vec!["@sarah".into()],
             did: vec!["opened".into(), "wrote".into()],
             sessions: vec!["s".into()],
-            excerpts: vec!["the web [services]\nclient".into()],
+            excerpts: vec![inkling::recall::Excerpt {
+                field: inkling::recall::Field::Wrote,
+                text: "the web [services]\nclient".into(),
+            }],
         };
         let lines = recall_lines(&[hit], 200);
         assert!(
@@ -4535,7 +4539,7 @@ mod tests {
         );
         assert_eq!(lines[1], "    https://github.com/dpep/inkling/pull/12");
         assert_eq!(lines[2], "    you opened, wrote · @sarah");
-        assert_eq!(lines[3], "    > the web [services] client");
+        assert_eq!(lines[3], "    > wrote: the web [services] client");
         assert!(lines.iter().all(|line| !line.starts_with("inkling:")));
     }
 

@@ -126,7 +126,8 @@ about past work.
      match: `inkling recall --mine --since 3d --json web service api rest`.
 2. **Read the JSON and judge.** Each result has `reference`, `url`, `title`,
    `state`, `did` (what a session did), `people`, `last_activity` and
-   `excerpts` (matches in `[brackets]`). Synonyms are yours to spot: "web
+   `excerpts`: each a `field` (`title`, `wrote` for the session's own words,
+   `key`, `event`) and `text`, the match in `[brackets]`. Synonyms are yours to spot: "web
    services" fits a PR titled "REST client".
 3. **If nothing fits, widen once.** Drop the words or stretch `--since`, then
    stop. Say what you searched, for example: "nothing with --who sarah since
