@@ -1673,7 +1673,14 @@ fn hook(event: HookEvent, config: &Config, common: &Common) -> Result<(), String
             // message was held or refused, this is where it turns up.
             let refresh = TimeDelta::seconds(60);
             let serve = serve_config(config, common);
-            if refreshes_at_prompt(&serve, &watches.read(), clock.now(), refresh) {
+            let server = inkling::serve::read_status(&serve);
+            if refreshes_at_prompt(
+                &server,
+                serve.interval,
+                &watches.read(),
+                clock.now(),
+                refresh,
+            ) {
                 refresh_within(
                     REFRESH_BUDGET,
                     config.clone(),
@@ -1700,13 +1707,13 @@ fn hook(event: HookEvent, config: &Config, common: &Common) -> Result<(), String
 /// abandoned at its budget leaves its `acli` children running, since what
 /// times them out is a thread of this short-lived process.
 fn refreshes_at_prompt(
-    serve: &inkling::serve::Config,
+    server: &inkling::serve::Status,
+    interval: std::time::Duration,
     watches: &inkling::adapters::watches_json::Watches,
     now: DateTime<Utc>,
     floor: TimeDelta,
 ) -> bool {
-    inkling::watch::due_without_bridge(watches, now, floor)
-        && !inkling::serve::read_status(serve).ticking(now, serve.interval)
+    inkling::watch::due_without_bridge(watches, now, floor) && !server.ticking(now, interval)
 }
 
 /// Whether `SessionStart` undoes an unsubscribe: starting or resuming the
@@ -3363,41 +3370,37 @@ mod tests {
     fn the_prompt_hook_leaves_refreshing_to_a_running_server() {
         // Regression: a refresh abandoned at its budget left `acli`
         // children running, four more on every prompt.
-        let dir = std::env::temp_dir().join(format!("inkling-prompt-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let serve = inkling::serve::Config::in_dir(&dir);
+        let interval = std::time::Duration::from_secs(15);
         let now = chrono::Utc::now();
         let floor = chrono::TimeDelta::seconds(60);
         let mut watches = Watches::default();
         watches.watch(&pr(3), "s-1", now + chrono::TimeDelta::hours(1), now);
 
-        let ticked = |ago: std::time::Duration| {
-            let record = inkling::serve::Record {
+        // A built Status rather than a real lock: a child forked by a
+        // concurrent test holds every descriptor until it execs, so a dropped
+        // lock can still read as held.
+        let server = |running: bool, ago: std::time::Duration| inkling::serve::Status {
+            running,
+            record: Some(inkling::serve::Record {
                 pid: 1,
                 started_at: now - chrono::TimeDelta::hours(1),
                 last_tick_at: Some(now - chrono::TimeDelta::from_std(ago).unwrap()),
                 ticks: 1,
                 failures: 0,
                 last_error: None,
-            };
-            std::fs::write(&serve.status, serde_json::to_string(&record).unwrap()).unwrap();
+            }),
         };
-        let server = inkling::adapters::lock::FileLock::try_acquire(&serve.lock)
-            .unwrap()
-            .unwrap();
-        ticked(serve.interval);
-        assert!(!super::refreshes_at_prompt(&serve, &watches, now, floor));
+        let refreshes =
+            |status| super::refreshes_at_prompt(&status, interval, &watches, now, floor);
+        assert!(!refreshes(server(true, interval)));
         // Regression: a server winding down holds the lock but no
         // longer ticks, and the prompt went quiet with it.
-        ticked(serve.interval * 3);
         assert!(
-            super::refreshes_at_prompt(&serve, &watches, now, floor),
+            refreshes(server(true, interval * 3)),
             "a server that stopped ticking keeps nothing fresh"
         );
-        ticked(serve.interval);
-        drop(server);
         assert!(
-            super::refreshes_at_prompt(&serve, &watches, now, floor),
+            refreshes(server(false, interval)),
             "with no server, the prompt is all there is"
         );
     }

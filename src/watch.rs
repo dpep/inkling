@@ -679,12 +679,14 @@ mod tests {
 
     /// Held for the life of a `Harness`.
     ///
-    /// These tests take real `flock`s, and `flock` is per *file*, not per file
-    /// descriptor — a dozen test threads in one process taking and releasing
-    /// locks in the same directory tree is not the shape this code ever runs
-    /// in, and it is not reliable. Real callers are separate processes taking
-    /// one lock each, which is the case `a_concurrent_poller_is_left_to_it`
-    /// covers. Serializing here tests the poll step rather than the harness.
+    /// These tests take real `flock`s, which belong to the open file
+    /// description: a child another test forks inherits every descriptor
+    /// until it execs, so a lock dropped here can still read as held. A dozen
+    /// test threads in one process taking and releasing locks while others
+    /// spawn is not the shape this code ever runs in. Real callers are
+    /// separate processes taking one lock each, which is the case
+    /// `a_concurrent_poller_is_left_to_it` covers. Serializing here tests the
+    /// poll step rather than the harness.
     static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     struct Harness {
