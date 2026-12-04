@@ -223,7 +223,8 @@ fn unescaped(text: &str) -> String {
 fn scan(line: &str, offset: usize, depth: usize, found: &mut Found) {
     let b = line.as_bytes();
     let mut stack = vec![Frame::Code(Code::new(None))];
-    let mut heredocs: Vec<&str> = Vec::new();
+    // Each pending heredoc's delimiter, and whether it was `<<-`.
+    let mut heredocs: Vec<(&str, bool)> = Vec::new();
     let mut i = 0;
     while i < b.len() {
         let c = b[i];
@@ -270,7 +271,7 @@ fn scan(line: &str, offset: usize, depth: usize, found: &mut Found) {
                     code.end(line, i, offset, depth, found);
                     let (delimiter, after) = heredoc(line, i + 2);
                     if !delimiter.is_empty() {
-                        heredocs.push(delimiter);
+                        heredocs.push((delimiter, line[i + 2..].starts_with('-')));
                     }
                     i = after;
                     continue;
@@ -394,14 +395,19 @@ fn heredoc(line: &str, at: usize) -> (&str, usize) {
 }
 
 /// Where the line after the last pending heredoc's delimiter starts.
-fn past_heredocs(line: &str, mut at: usize, pending: &mut Vec<&str>) -> usize {
-    for delimiter in pending.drain(..) {
+fn past_heredocs(line: &str, mut at: usize, pending: &mut Vec<(&str, bool)>) -> usize {
+    for (delimiter, dash) in pending.drain(..) {
         loop {
             if at >= line.len() {
                 return line.len();
             }
             let end = line[at..].find('\n').map_or(line.len(), |n| at + n + 1);
-            let found = line[at..end].trim() == delimiter;
+            let text = line[at..end].trim_end_matches(['\n', '\r']);
+            // Only `<<-` lets the delimiter be indented, and only by tabs.
+            let found = match dash {
+                true => text.trim_start_matches('\t'),
+                false => text,
+            } == delimiter;
             at = end;
             if found {
                 break;

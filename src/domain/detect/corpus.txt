@@ -1511,3 +1511,33 @@ nothing
 echo x$() git push
 >>>>>
 nothing
+=====
+cat <<EOF
+  EOF
+git push
+EOF
+>>>>>
+nothing
+=====
+cat <<-EOF
+  EOF
+git push
+EOF
+>>>>>
+nothing
+=====
+cat <<-EOF
+		EOF
+git push
+>>>>>
+touched github.com/o/r#99 <git push>
+pushed o/r:main
+=====
+#CRLF
+cat <<EOF
+x
+EOF
+git push
+>>>>>
+touched github.com/o/r#99 <git push>
+pushed o/r:main
