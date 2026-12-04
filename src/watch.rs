@@ -753,6 +753,34 @@ mod tests {
     }
 
     #[test]
+    fn what_a_poll_reads_is_recalled() {
+        let h = Harness::new("recall");
+        let recall = Recall::new(h.store.path().with_file_name("recall.db"));
+        let poller = Poller {
+            recall: Some(&recall),
+            ..h.poller()
+        };
+        h.github.set(&pr(3), State::Open);
+        h.watch(&pr(3));
+        poller.poll(TimeDelta::zero(), "test").unwrap();
+        h.clock.advance(FASTEST_READ);
+        h.github.set(&pr(3), State::Approved);
+        poller.poll(TimeDelta::zero(), "test").unwrap();
+
+        let all = crate::recall::Query {
+            limit: 10,
+            ..Default::default()
+        };
+        let hits = recall.search(&all).unwrap();
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert_eq!(hits[0].state, "approved");
+        assert_eq!(
+            hits[0].first_seen, "2026-09-20T12:00:00Z",
+            "by the poller's clock"
+        );
+    }
+
+    #[test]
     fn both_kinds_of_reference_are_routed_in_one_pass() {
         let h = Harness::new("routing");
         h.github
