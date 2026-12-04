@@ -22,6 +22,9 @@
   `bash -c '…'`.
 - **`inkling status` shows the recall index**: items, what sessions wrote, since when, size and
   when it was last written, or why it can't be written.
+- **Each command run by hand logs one `ran` line**: the command, which flags were given (names, never
+  values), its exit code and how long it took, plus for `recall` how many words, hits and whether it
+  was cut short. Hooks and the server log as before.
 - **Works behind a TLS-intercepting proxy.** GitHub requests trust the OS's certificate store
   (and `SSL_CERT_FILE`), as `gh` does, instead of only ureq's built-in Mozilla roots.
 

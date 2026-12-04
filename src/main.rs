@@ -2,7 +2,7 @@
 //! it cares about changes.
 
 use chrono::{DateTime, SubsecRound, TimeDelta, Utc};
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use inkling::adapters::github::GitHubProvider;
 use inkling::adapters::slack_claude;
 use inkling::adapters::store_json::JsonStore;
@@ -379,7 +379,10 @@ fn main() {
     // every other command in a pipeline.
     unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
 
-    let mut cli = Cli::parse();
+    // Matches kept, not just the parse: the usage line names which flags
+    // were given, which the parsed values can't tell from defaults.
+    let matches = Cli::command().get_matches();
+    let mut cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
     if let Ok(cwd) = std::env::current_dir() {
         cli.common = cli.common.anchored(&cwd);
     }
@@ -404,7 +407,9 @@ fn main() {
         quiet: cli.common.verbose == 0,
     });
 
-    let code = match run(&cli) {
+    let started = std::time::Instant::now();
+    let mut counted = Counted::default();
+    let code = match run(&cli, &mut counted) {
         Ok(code) => code,
         Err(error) => {
             // Both sinks, deliberately. A server spawned by a hook has its
@@ -417,11 +422,66 @@ fn main() {
             2
         }
     };
+    // Hooks and the server log their own work; this counts what people and
+    // agents run by hand, so a command nobody uses shows as such.
+    if !matches!(cli.command, Command::Hook { .. } | Command::Serve { .. }) {
+        let (command, flags) = usage(&matches);
+        tracing::info!(
+            command,
+            flags = flags.join(","),
+            code,
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            words = counted.words,
+            hits = counted.hits,
+            truncated = counted.truncated,
+            "ran"
+        );
+    }
     // process::exit skips destructors, which would strand whatever the
     // background log writer still holds — including any error that explains
     // the exit code.
     drop(_logging);
     std::process::exit(code);
+}
+
+/// What a run found, for its usage line, where a count is natural.
+#[derive(Debug, Default)]
+struct Counted {
+    words: Option<usize>,
+    hits: Option<usize>,
+    truncated: Option<bool>,
+}
+
+/// The command run, subcommands and all, and the names of the flags and
+/// arguments given on the command line. Never their values: a recall's words
+/// or a config value can be anything, a token included.
+fn usage(matches: &clap::ArgMatches) -> (String, Vec<String>) {
+    let mut command = Vec::new();
+    let mut matches = matches;
+    // Argument ids only: derive also names a group after each subcommand.
+    let mut definition = Cli::command();
+    let mut args: Vec<String> = Vec::new();
+    while let Some((name, sub)) = matches.subcommand() {
+        args.extend(definition.get_arguments().map(|a| a.get_id().to_string()));
+        definition = definition
+            .find_subcommand(name)
+            .cloned()
+            .unwrap_or_default();
+        command.push(name);
+        matches = sub;
+    }
+    args.extend(definition.get_arguments().map(|a| a.get_id().to_string()));
+    let mut flags: Vec<String> = matches
+        .ids()
+        .filter(|id| args.iter().any(|arg| arg == id.as_str()))
+        .filter(|id| {
+            matches.value_source(id.as_str()) == Some(clap::parser::ValueSource::CommandLine)
+        })
+        .map(|id| id.to_string())
+        .collect();
+    flags.sort();
+    flags.dedup();
+    (command.join(" "), flags)
 }
 
 /// Where the log files are, or nothing when logging is off.
@@ -450,7 +510,7 @@ fn config_path(common: &Common) -> PathBuf {
     })
 }
 
-fn run(cli: &Cli) -> Result<i32, String> {
+fn run(cli: &Cli, counted: &mut Counted) -> Result<i32, String> {
     let path = config_path(&cli.common);
 
     // Before the load, since these two exist for when there's no file yet.
@@ -514,7 +574,9 @@ fn run(cli: &Cli) -> Result<i32, String> {
                 return Err("--until must be after --since".into());
             }
             let recall = recall_store(&cli.common);
+            counted.words = Some(query.words.len());
             let mut hits = recall.search(&query)?;
+            counted.truncated = Some(hits.len() > *limit);
             if hits.len() > *limit {
                 hits.truncate(*limit);
                 eprintln!("inkling: more than {limit} results; narrow the search or raise --limit");
@@ -524,6 +586,7 @@ fn run(cli: &Cli) -> Result<i32, String> {
                     "inkling: the recall index is empty; it fills as readings and the post-tool hook run"
                 );
             }
+            counted.hits = Some(hits.len());
             recall_out(&hits, *json, *ndjson)?;
             return Ok(0);
         }
@@ -3617,7 +3680,7 @@ mod tests {
         ])
         .unwrap();
         let started = std::time::Instant::now();
-        assert_eq!(super::run(&cli), Ok(0));
+        assert_eq!(super::run(&cli, &mut super::Counted::default()), Ok(0));
         assert!(started.elapsed() < std::time::Duration::from_secs(1));
         assert!(
             !dir.join("serve.wake").exists(),
@@ -4506,6 +4569,32 @@ mod tests {
             present("--who", Some("sarah")).unwrap().as_deref(),
             Some("sarah")
         );
+    }
+
+    #[test]
+    fn usage_names_the_command_and_its_flags_never_their_values() {
+        use clap::CommandFactory;
+        let usage = |args: &[&str]| {
+            let matches = super::Cli::command().try_get_matches_from(args).unwrap();
+            super::usage(&matches)
+        };
+        let (command, flags) = usage(&[
+            "inkling",
+            "recall",
+            "--who",
+            "sarah",
+            "--since=2d",
+            "--log-dir",
+            "/private/logs",
+            "web",
+            "services",
+        ]);
+        assert_eq!(command, "recall");
+        assert_eq!(flags, vec!["log_dir", "since", "who", "words"]);
+        let (command, flags) = usage(&["inkling", "config", "set", "github.token", "secret"]);
+        assert_eq!(command, "config set");
+        assert_eq!(flags, vec!["key", "value"]);
+        assert_eq!(usage(&["inkling", "status"]), ("status".into(), vec![]));
     }
 
     #[test]
