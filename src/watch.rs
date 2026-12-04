@@ -18,6 +18,7 @@ use crate::domain::model::Reference;
 use crate::domain::slack::ts_key;
 use crate::domain::watch::{Actors, Event, Sighting, Standing};
 use crate::ports::{Clock, IssueProvider, MessageProvider, RefError, StatusProvider, StoreError};
+use crate::recall::Recall;
 use chrono::{DateTime, TimeDelta, Utc};
 
 pub struct Poller<'a> {
@@ -29,6 +30,10 @@ pub struct Poller<'a> {
     /// can't hold; the resident server and the explicit commands read them.
     pub slack: Option<&'a dyn MessageProvider>,
     pub clock: &'a dyn Clock,
+    /// Where readings are also remembered, for `inkling recall`. A side
+    /// effect only: nothing here reads it back, and a failed write is
+    /// logged and dropped.
+    pub recall: Option<&'a Recall>,
 }
 
 /// What one call did, for the log line and for the caller's summary.
@@ -239,14 +244,17 @@ impl Poller<'_> {
         let read_at = self.clock.now();
         let mut gone = Vec::new();
         let read = self.sightings(references, &mut polled.failures, &mut gone);
-        polled
-            .events
-            .extend(self.store.update(self.clock.now(), |watches| {
-                watches.tried(references, read_at);
-                let mut events = watches.record(&read, read_at);
-                events.extend(watches.gone(&gone, read_at));
-                events
-            })?);
+        let events = self.store.update(self.clock.now(), |watches| {
+            watches.tried(references, read_at);
+            let mut events = watches.record(&read, read_at);
+            events.extend(watches.gone(&gone, read_at));
+            events
+        })?;
+        // After the store's lock is let go: recall waits on nobody.
+        if let Some(recall) = self.recall {
+            recall.readings(&read, &events);
+        }
+        polled.events.extend(events);
         polled.sightings.extend(read);
         polled.missing.extend(gone);
         Ok(())
@@ -707,6 +715,7 @@ mod tests {
                 jira: &self.jira,
                 slack: Some(&self.slack),
                 clock: &self.clock,
+                recall: None,
             }
         }
 
@@ -1562,6 +1571,7 @@ mod tests {
                     jira: &self.h.jira,
                     slack: Some(&self.slack),
                     clock: &self.h.clock,
+                    recall: None,
                 }
             }
 

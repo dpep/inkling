@@ -1361,6 +1361,71 @@ and a baseline that said `more`) and on #general, which has no messages at
 all. No transition has been seen live — nobody else posts in the test workspace,
 and posting to make one was off limits.
 
+## Recall
+
+`inkling recall` searches `recall.db`, a local SQLite index of what
+readings returned and what sessions did. "What was that PR we worked on the
+other day?" and "wasn't Sarah talking about web services?" were questions with
+nowhere to look: `watches.json` forgets every event after 72h, and the hooks
+saw everything a session opened, pushed and wrote but kept none of it.
+
+**It observes the observer.** Readings (`Poller::read_and_record`, after the
+store's lock is let go) and the `post-tool` hook write to it as a side effect.
+Only `inkling recall` reads it. Nothing that decides what to watch, or what to
+push, ever does, so a write that fails is logged and dropped. Recall going stale
+never costs a reading, a hook or a push.
+
+**Two tables, not a schema for later.** `items` holds the latest title and
+state per reference. `log` is append-only and holds four kinds of row:
+
+- every transition;
+- who commented, reviewed, approved or replied, and when;
+- what a session did: opened, pushed, viewed, merged;
+- what a session wrote.
+
+A trigram FTS5 index over titles and that writing matches parts of words in any
+case. It doesn't tolerate typos, and a word under three characters falls back to
+`LIKE`. The CLI narrows by time, person and words, nothing more. Deciding that
+"web services" means the PR titled "REST client" is the consuming agent's job,
+which keeps the judgement out of Inkling ([Observe, never
+act](#observe-never-act)).
+
+**The session's own words, and nobody else's.** That is the line, and it extends
+[Why no prose](#slack-messages) rather than crossing it. A push still carries no
+text. Recall goes further and stores text, but only text a session wrote
+itself, and only as the hook reads it off the session's own call:
+
+- the `--title` and `--body` of `gh pr create`;
+- the body of a `gh pr comment` or `gh pr review` naming a URL, or an
+  `acli jira workitem comment`;
+- the message the Slack send tool posted.
+
+It never stores what a command printed. `gh pr view --comments` output, Slack
+read tools, comment bodies and review bodies stay out, because those are other
+people's prose. Recall would hand that prose back to a later turn, picked out by
+words an attacker can choose. Titles and summaries were already held (they are
+in every event), so indexing them changes nothing.
+
+**Capture is a separate pass.** `domain::said` parses the words and
+`main::captured` builds the rows. Neither feeds back into `detect`, so a link in
+a description still never starts a watch. The body is read back from inline
+quotes and from the one heredoc form agents write bodies with,
+`--body "$(cat <<'EOF' … EOF)"`. A variable, `--body-file` or any other
+substitution is skipped rather than read. A comment on a pull request named only
+by number is skipped too, for the reason in [A pull request named by
+number](#not-built-and-what-would-change-that).
+
+**Smaller decisions.**
+
+- The file is written `0600`, uses WAL, and has a 250ms busy timeout.
+- `PRAGMA user_version` is checked as `watches.json`'s version is. A newer file
+  is left alone.
+- The same action on the same thing by the same session within an hour is one
+  row, so a `gh pr view` loop doesn't fill the log.
+- `--mine` means a session did or wrote something on it. It does not mean
+  watched it, because nearly everything is watched.
+- There is no backfill. The index starts empty the day it ships.
+
 ## Not built, and what would change that
 
 - **Muting a bot's comments.** Every bot pushes, labelled `(bot)`. A bot that

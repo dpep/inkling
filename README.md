@@ -391,6 +391,42 @@ closed or Done is dropped at its first reading without a word.
 The prompt hook is cheap in the common case: a local file read, with no network unless the last
 reading is older than 60s and no server is running.
 
+## Recall
+
+Inkling keeps a local index of everything it has already seen. That covers each
+reading's title and state, who commented and when, and every transition. It
+also covers what this machine's sessions did and wrote: the pull requests they
+opened, pushed and commented on, with their titles and bodies, and what they
+posted to Slack. Nothing extra is fetched, so it only remembers what it already
+saw.
+
+```sh
+inkling recall                          # newest first
+inkling recall web services             # any word, parts of words, any case
+inkling recall --since yesterday --mine # what our sessions worked on
+inkling recall --who sarah --source github
+inkling recall --session 1f3a --json    # --ndjson too
+```
+
+`--since` and `--until` take `2d`, `today`, `yesterday`, a date or an RFC 3339
+time. Each result gives:
+
+- the reference, URL, state and title;
+- what your sessions did with it;
+- who was involved;
+- up to three excerpts, with the match in `[brackets]`.
+
+If nothing matches, it prints nothing and exits 0.
+
+The CLI only narrows by time, person and words. Deciding what is relevant is up
+to whoever asks; the plugin's skill teaches Claude to search wide and judge for
+itself.
+
+It never stores someone else's prose: no comment bodies, Slack message text or
+command output. The only text it keeps is titles and what a session wrote
+itself ([why](docs/watching.md#recall)). Writing needs the `post-tool` hook; the
+index starts empty.
+
 ## Status and logs
 
 ```sh
@@ -465,6 +501,8 @@ Everything lives in `$XDG_STATE_HOME/inkling/` (usually `~/.local/state/inkling/
   holds session tokens. Deleting it forgets every watch and every place.
 - `waits.json` coordinates `inkling wait` processes.
 - `state.json` caches your Slack identity and channel names.
+- `recall.db` is the [recall](#recall) index, written `0600` because it holds what your sessions
+  wrote. Deleting it forgets the history and nothing else. `--recall` moves it.
 - The resident server's lock and status file sit beside `watches.json`, so `--watches` moves them
   with it. `--waits` and `--state` move their own files.
 

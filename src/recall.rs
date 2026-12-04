@@ -1,0 +1,1056 @@
+//! Recall: a local index of everything Inkling has already seen, so a
+//! question like "what was that PR we worked on the other day?" has
+//! somewhere to look.
+//!
+//! It observes the observer. Readings and the `post-tool` hook write to it as
+//! a side effect, and only `inkling recall` reads it: nothing that decides
+//! what to watch or what to push ever does. So a write that fails is logged
+//! and dropped — recall going stale never costs a reading, a hook or a push.
+//!
+//! Two tables and an index. `items` holds the latest of each thing seen, a
+//! row per reference. `log` is append-only: transitions readings found, who
+//! commented when, what a session did, and what a session wrote — the only
+//! prose here, and only its own (docs/watching.md, "Recall"). `search` is a
+//! trigram full-text index over titles and that prose.
+
+use crate::domain::model::Reference;
+use crate::domain::watch::{Event, Sighting, Standing};
+use chrono::{DateTime, Utc};
+use rusqlite::{Connection, OptionalExtension, params};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// The schema this build writes. A file stamped newer is left alone, as
+/// `watches.json` is (docs/watching.md, "An older build meets a newer store").
+const VERSION: i64 = 1;
+
+/// Long enough for the server and a hook to take turns; short enough that a
+/// hook stuck behind a writer gives up before anyone notices.
+const BUSY: Duration = Duration::from_millis(250);
+
+/// How long the same action on the same thing by the same session counts as
+/// one.
+const REPEAT: chrono::TimeDelta = chrono::TimeDelta::hours(1);
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS items (
+    key        TEXT PRIMARY KEY,
+    kind       TEXT NOT NULL,
+    url        TEXT,
+    title      TEXT NOT NULL DEFAULT '',
+    state      TEXT NOT NULL DEFAULT '',
+    first_seen TEXT NOT NULL,
+    last_seen  TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS log (
+    id      INTEGER PRIMARY KEY,
+    key     TEXT NOT NULL,
+    at      TEXT NOT NULL,
+    kind    TEXT NOT NULL,
+    actor   TEXT,
+    session TEXT,
+    what    TEXT NOT NULL DEFAULT '',
+    text    TEXT,
+    source  TEXT UNIQUE
+);
+CREATE INDEX IF NOT EXISTS log_key ON log (key, at);
+CREATE INDEX IF NOT EXISTS log_at ON log (at);
+CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5 (
+    key UNINDEXED, log UNINDEXED, body, tokenize = 'trigram'
+);
+";
+
+/// What a `log` row is.
+mod kind {
+    /// A transition a reading found.
+    pub const EVENT: &str = "event";
+    /// Somebody commented or replied: who and when, never what.
+    pub const REMARK: &str = "remark";
+    /// Something a session did: opened, pushed, merged, viewed.
+    pub const DID: &str = "did";
+    /// Something a session wrote, with its text.
+    pub const SAID: &str = "said";
+}
+
+/// Something the `post-tool` hook saw a session do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Note {
+    Did {
+        reference: Reference,
+        action: String,
+    },
+    Said {
+        reference: Reference,
+        action: String,
+        text: String,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct Recall {
+    path: PathBuf,
+}
+
+impl Recall {
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self { path: path.into() }
+    }
+
+    /// `$XDG_STATE_HOME/inkling/recall.db`, beside `watches.json`.
+    pub fn default_path() -> PathBuf {
+        let mut path = crate::adapters::store_json::JsonStore::default_path();
+        path.set_file_name("recall.db");
+        path
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Open for writing, creating the file `0600` the first time: it holds
+    /// what a session wrote, which is nobody else's business.
+    fn open(&self) -> Result<Connection, String> {
+        if !self.path.exists() {
+            if let Some(dir) = self.path.parent() {
+                std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+            }
+            create_private(&self.path).map_err(|e| e.to_string())?;
+        }
+        let connection = Connection::open(&self.path).map_err(|e| e.to_string())?;
+        connection.busy_timeout(BUSY).map_err(|e| e.to_string())?;
+        let version: i64 = connection
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .map_err(|e| e.to_string())?;
+        if version > VERSION {
+            return Err(format!(
+                "recall.db was written by a newer version ({version}); leaving it alone"
+            ));
+        }
+        if version < VERSION {
+            connection
+                .execute_batch(&format!(
+                    "PRAGMA journal_mode = WAL; {SCHEMA} PRAGMA user_version = {VERSION};"
+                ))
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(connection)
+    }
+
+    /// Open for reading only. A file that isn't there yet is an empty index.
+    fn open_read(&self) -> Result<Option<Connection>, String> {
+        if !self.path.exists() {
+            return Ok(None);
+        }
+        self.open().map(Some)
+    }
+
+    /// What one poll read: every reference's title and standing, baselines
+    /// included — a first reading tells nothing but is still worth finding —
+    /// plus who commented when and the transitions it produced.
+    pub fn readings(&self, sightings: &[(Reference, Sighting)], events: &[Event]) {
+        if sightings.is_empty() && events.is_empty() {
+            return;
+        }
+        let at = Utc::now();
+        self.write("readings", |tx| {
+            for (reference, sighting) in sightings {
+                upsert(
+                    tx,
+                    reference,
+                    Some(&sighting.title),
+                    Some(&state(&sighting.standing)),
+                    at,
+                )?;
+                for remark in sighting.discussion.iter().flat_map(|d| &d.remarks) {
+                    let what = match (remark.approval, remark.lines, remark.body) {
+                        (true, _, _) => "approved",
+                        (false, 0, _) => "commented",
+                        (false, _, _) => "reviewed",
+                    };
+                    tx.execute(
+                        "INSERT OR IGNORE INTO log (key, at, kind, actor, what, source)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                        params![
+                            reference.key(),
+                            stamp(remark.at),
+                            kind::REMARK,
+                            remark.by,
+                            what,
+                            format!("{}#{}", reference.key(), remark.id),
+                        ],
+                    )?;
+                }
+                if let Standing::Message { replies, .. } = &sighting.standing {
+                    for (ts, user) in replies {
+                        let by = sighting.by.names.get(user).unwrap_or(user);
+                        tx.execute(
+                            "INSERT OR IGNORE INTO log (key, at, kind, actor, what, source)
+                             VALUES (?1, ?2, ?3, ?4, 'replied', ?5)",
+                            params![
+                                reference.key(),
+                                stamp(slack_time(ts).unwrap_or(at)),
+                                kind::REMARK,
+                                format!("@{by}"),
+                                format!("{}#{ts}", reference.key()),
+                            ],
+                        )?;
+                    }
+                }
+            }
+            for event in events {
+                upsert(tx, &event.reference, Some(&event.title), None, event.at)?;
+                tx.execute(
+                    "INSERT INTO log (key, at, kind, what, text) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![
+                        event.reference.key(),
+                        stamp(event.at),
+                        kind::EVENT,
+                        format!("{}: {} → {}", event.axis.as_str(), event.from, event.to),
+                        event.detail,
+                    ],
+                )?;
+                if let Some(detail) = &event.detail {
+                    index(
+                        tx,
+                        &event.reference.key(),
+                        Some(tx.last_insert_rowid()),
+                        detail,
+                    )?;
+                }
+            }
+            Ok(())
+        });
+    }
+
+    /// What the hook saw `session` do.
+    pub fn notes(&self, session: &str, notes: &[Note]) {
+        if notes.is_empty() {
+            return;
+        }
+        let at = Utc::now();
+        self.write("notes", |tx| {
+            for note in notes {
+                let (reference, action, text, kind) = match note {
+                    Note::Did { reference, action } => (reference, action, None, kind::DID),
+                    Note::Said {
+                        reference,
+                        action,
+                        text,
+                    } => (reference, action, Some(text), kind::SAID),
+                };
+                upsert(tx, reference, None, None, at)?;
+                // The same thing done again within the hour is one row: a
+                // `gh pr view` in a loop is not a dozen things done.
+                let written = tx.execute(
+                    "INSERT INTO log (key, at, kind, session, what, text)
+                     SELECT ?1, ?2, ?3, ?4, ?5, ?6
+                     WHERE ?6 IS NOT NULL OR NOT EXISTS (
+                         SELECT 1 FROM log WHERE key = ?1 AND kind = ?3
+                         AND session = ?4 AND what = ?5 AND at > ?7)",
+                    params![
+                        reference.key(),
+                        stamp(at),
+                        kind,
+                        session,
+                        action,
+                        text,
+                        stamp(at - REPEAT),
+                    ],
+                )?;
+                if let Some(text) = text.filter(|_| written > 0) {
+                    index(tx, &reference.key(), Some(tx.last_insert_rowid()), text)?;
+                }
+            }
+            Ok(())
+        });
+    }
+
+    /// One transaction, its failure logged and dropped.
+    fn write(
+        &self,
+        what: &str,
+        change: impl FnOnce(&rusqlite::Transaction) -> rusqlite::Result<()>,
+    ) {
+        let started = std::time::Instant::now();
+        let written = self.open().and_then(|mut connection| {
+            let tx = connection.transaction().map_err(|e| e.to_string())?;
+            change(&tx).map_err(|e| e.to_string())?;
+            tx.commit().map_err(|e| e.to_string())
+        });
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        match written {
+            Ok(()) => tracing::debug!(what, elapsed_ms, "recall written"),
+            Err(error) => tracing::warn!(what, %error, elapsed_ms, "could not write recall"),
+        }
+    }
+
+    /// Everything matching `query`, best first.
+    pub fn search(&self, query: &Query) -> Result<Vec<Hit>, String> {
+        let Some(connection) = self.open_read()? else {
+            return Ok(Vec::new());
+        };
+        search(&connection, query).map_err(|e| e.to_string())
+    }
+}
+
+/// A file only its owner can read or write.
+fn create_private(path: &Path) -> std::io::Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    match options.open(path) {
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Insert or refresh an item. A title that changed is re-indexed.
+fn upsert(
+    tx: &rusqlite::Transaction,
+    reference: &Reference,
+    title: Option<&str>,
+    state: Option<&str>,
+    at: DateTime<Utc>,
+) -> rusqlite::Result<()> {
+    let key = reference.key();
+    let title = title.filter(|t| !t.is_empty());
+    let before: Option<String> = tx
+        .query_row("SELECT title FROM items WHERE key = ?1", [&key], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    tx.execute(
+        "INSERT INTO items (key, kind, url, title, state, first_seen, last_seen)
+         VALUES (?1, ?2, ?3, coalesce(?4, ''), coalesce(?5, ''), ?6, ?6)
+         ON CONFLICT (key) DO UPDATE SET
+             title = coalesce(?4, title),
+             state = coalesce(?5, state),
+             last_seen = max(last_seen, ?6)",
+        params![
+            key,
+            source(reference),
+            url(reference),
+            title,
+            state,
+            stamp(at)
+        ],
+    )?;
+    if before.is_none() || title.is_some_and(|t| Some(t) != before.as_deref()) {
+        tx.execute("DELETE FROM search WHERE key = ?1 AND log IS NULL", [&key])?;
+        let shown = reference.to_string();
+        let body = match title {
+            Some(title) => format!("{title}\n{shown}"),
+            None => shown,
+        };
+        index(tx, &key, None, &body)?;
+    }
+    Ok(())
+}
+
+fn index(
+    tx: &rusqlite::Transaction,
+    key: &str,
+    log: Option<i64>,
+    body: &str,
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT INTO search (key, log, body) VALUES (?1, ?2, ?3)",
+        params![key, log, body],
+    )?;
+    Ok(())
+}
+
+/// Which upstream a reference belongs to, as `--source` names it.
+fn source(reference: &Reference) -> &'static str {
+    match reference {
+        Reference::GitHubPullRequest { .. } => "github",
+        Reference::JiraIssue { .. } => "jira",
+        Reference::SlackMessage { .. } | Reference::SlackChannel { .. } => "slack",
+    }
+}
+
+/// Where to open it, when that can be said without asking anyone. Jira and
+/// Slack links need a site or workspace Inkling doesn't keep.
+fn url(reference: &Reference) -> Option<String> {
+    match reference {
+        Reference::GitHubPullRequest {
+            host,
+            owner,
+            repo,
+            number,
+        } => Some(format!("https://{host}/{owner}/{repo}/pull/{number}")),
+        _ => None,
+    }
+}
+
+/// A standing in a few words.
+fn state(standing: &Standing) -> String {
+    match standing {
+        Standing::PullRequest { state, checks, .. } => match checks {
+            Some(checks) => format!("{state}, checks {}", format!("{checks:?}").to_lowercase()),
+            None => state.to_string(),
+        },
+        Standing::Issue { status, .. } => status.clone(),
+        Standing::Message { replies, .. } => match replies.len() {
+            1 => "1 reply".into(),
+            n => format!("{n} replies"),
+        },
+        Standing::Channel { count, .. } => format!("{count} new since watched"),
+    }
+}
+
+/// Times as text that sorts: every one in UTC, to the second.
+fn stamp(at: DateTime<Utc>) -> String {
+    at.format("%Y-%m-%dT%H:%M:%SZ").to_string()
+}
+
+fn slack_time(ts: &str) -> Option<DateTime<Utc>> {
+    let seconds = ts.split('.').next()?.parse().ok()?;
+    DateTime::from_timestamp(seconds, 0)
+}
+
+/// What to look for. Every field narrows; none given lists by time.
+#[derive(Debug, Clone, Default)]
+pub struct Query {
+    pub words: Vec<String>,
+    pub since: Option<DateTime<Utc>>,
+    pub until: Option<DateTime<Utc>>,
+    pub who: Option<String>,
+    pub source: Option<String>,
+    /// Only what some session did or wrote something on.
+    pub mine: bool,
+    /// Only what this session did or wrote something on. A prefix will do.
+    pub session: Option<String>,
+    pub limit: usize,
+}
+
+/// One thing recalled.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Hit {
+    pub reference: String,
+    pub source: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    pub title: String,
+    pub state: String,
+    pub first_seen: String,
+    /// The latest anything happened to it that recall knows of.
+    pub last_activity: String,
+    /// Who commented, replied, approved or moved it.
+    pub people: Vec<String>,
+    /// What a session did with it: opened, pushed, wrote.
+    pub did: Vec<String>,
+    /// The sessions that did it.
+    pub sessions: Vec<String>,
+    /// Where the words matched, the match in `[brackets]`.
+    pub excerpts: Vec<String>,
+}
+
+/// How many excerpts a hit carries.
+const EXCERPTS: usize = 3;
+
+/// How many people and actions a hit names before it stops.
+const NAMED: usize = 8;
+
+fn search(connection: &Connection, query: &Query) -> rusqlite::Result<Vec<Hit>> {
+    // Which items the words matched, how well, and where. Lower rank is better.
+    let matched = match query.words.is_empty() {
+        true => None,
+        false => Some(matching(connection, &query.words)?),
+    };
+
+    let mut sql = String::from(
+        "SELECT key, kind, url, title, state, first_seen,
+                max(last_seen, coalesce((SELECT max(at) FROM log WHERE log.key = items.key), ''))
+         FROM items WHERE 1",
+    );
+    let mut args: Vec<rusqlite::types::Value> = Vec::new();
+    // Each argument once, by number, so a clause can use it twice.
+    let mut bind = |value: String| {
+        args.push(value.into());
+        format!("?{}", args.len())
+    };
+    if let Some(source) = &query.source {
+        sql.push_str(&format!(" AND kind = {}", bind(source.clone())));
+    }
+    if query.since.is_some() || query.until.is_some() {
+        let s = bind(query.since.map(stamp).unwrap_or_default());
+        let u = bind(query.until.map(stamp).unwrap_or_else(|| "9999".into()));
+        sql.push_str(&format!(
+            " AND ((first_seen < {u} AND last_seen >= {s})
+                   OR EXISTS (SELECT 1 FROM log WHERE log.key = items.key
+                              AND at >= {s} AND at < {u}))"
+        ));
+    }
+    if let Some(who) = &query.who {
+        // An actor, or the `by @alice` a transition's detail carries.
+        let like = bind(format!("%{}%", who.trim_start_matches('@')));
+        sql.push_str(&format!(
+            " AND EXISTS (SELECT 1 FROM log WHERE log.key = items.key
+                          AND (actor LIKE {like} OR (kind = 'event' AND text LIKE {like})))"
+        ));
+    }
+    if let Some(session) = &query.session {
+        let session = bind(format!("{session}%"));
+        sql.push_str(&format!(
+            " AND EXISTS (SELECT 1 FROM log WHERE log.key = items.key AND session LIKE {session})"
+        ));
+    } else if query.mine {
+        sql.push_str(
+            " AND EXISTS (SELECT 1 FROM log WHERE log.key = items.key AND session IS NOT NULL)",
+        );
+    }
+
+    let mut statement = connection.prepare(&sql)?;
+    let rows = statement.query_map(rusqlite::params_from_iter(args), |row| {
+        Ok(Hit {
+            reference: row.get(0)?,
+            source: row.get(1)?,
+            url: row.get(2)?,
+            title: row.get(3)?,
+            state: row.get(4)?,
+            first_seen: row.get(5)?,
+            last_activity: row.get(6)?,
+            people: Vec::new(),
+            did: Vec::new(),
+            sessions: Vec::new(),
+            excerpts: Vec::new(),
+        })
+    })?;
+    let mut hits: Vec<(f64, Hit)> = Vec::new();
+    for hit in rows {
+        let mut hit = hit?;
+        let rank = match &matched {
+            None => 0.0,
+            Some(matched) => match matched.get(&hit.reference) {
+                None => continue,
+                Some((rank, excerpts)) => {
+                    hit.excerpts = excerpts.clone();
+                    *rank
+                }
+            },
+        };
+        hits.push((rank, hit));
+    }
+    hits.sort_by(|(a, x), (b, y)| {
+        a.partial_cmp(b)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| y.last_activity.cmp(&x.last_activity))
+    });
+    hits.truncate(query.limit.max(1));
+
+    let mut out = Vec::with_capacity(hits.len());
+    for (_, mut hit) in hits {
+        hit.people = column(
+            connection,
+            "SELECT actor FROM log WHERE key = ?1 AND actor IS NOT NULL
+             GROUP BY actor ORDER BY max(at) DESC LIMIT ?2",
+            &hit.reference,
+        )?;
+        hit.did = column(
+            connection,
+            "SELECT what FROM log WHERE key = ?1 AND session IS NOT NULL
+             GROUP BY what ORDER BY min(at) LIMIT ?2",
+            &hit.reference,
+        )?;
+        hit.sessions = column(
+            connection,
+            "SELECT session FROM log WHERE key = ?1 AND session IS NOT NULL
+             GROUP BY session ORDER BY max(at) DESC LIMIT ?2",
+            &hit.reference,
+        )?;
+        out.push(hit);
+    }
+    Ok(out)
+}
+
+fn column(connection: &Connection, sql: &str, key: &str) -> rusqlite::Result<Vec<String>> {
+    let mut statement = connection.prepare_cached(sql)?;
+    let rows = statement.query_map(params![key, NAMED as i64], |row| row.get(0))?;
+    rows.collect()
+}
+
+/// For each item the words matched: its best rank and up to `EXCERPTS`
+/// excerpts. Any word may match — Claude judges relevance on what comes back,
+/// and bm25 already puts an item matching all of them first.
+///
+/// The trigram index can't look up fewer than three characters, so a shorter
+/// word is matched with `LIKE` instead, and ranks after every indexed match.
+fn matching(
+    connection: &Connection,
+    words: &[String],
+) -> rusqlite::Result<BTreeMap<String, (f64, Vec<String>)>> {
+    let mut found: BTreeMap<String, (f64, Vec<String>)> = BTreeMap::new();
+    let mut keep = |key: String, rank: f64, excerpt: String| {
+        let entry = found.entry(key).or_insert((rank, Vec::new()));
+        entry.0 = entry.0.min(rank);
+        if entry.1.len() < EXCERPTS && !entry.1.contains(&excerpt) {
+            entry.1.push(excerpt);
+        }
+    };
+    let (long, short): (Vec<&String>, Vec<&String>) =
+        words.iter().partition(|word| word.chars().count() >= 3);
+    if !long.is_empty() {
+        let expression = long
+            .iter()
+            .map(|word| format!("\"{}\"", word.replace('"', "\"\"")))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        let mut statement = connection
+            .prepare("SELECT key, rank, body FROM search WHERE search MATCH ?1 ORDER BY rank")?;
+        let rows = statement.query_map([expression], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)?, row.get(2)?))
+        })?;
+        for row in rows {
+            let (key, rank, body): (String, f64, String) = row?;
+            // `snippet` counts trigrams, not words, so its excerpts are a
+            // dozen characters: cut them here instead, around the first word
+            // that is there.
+            let lower = body.to_lowercase();
+            let word = long
+                .iter()
+                .find(|word| lower.contains(&word.to_lowercase()))
+                .map_or("", |word| word.as_str());
+            keep(key, rank, around(&body, word));
+        }
+    }
+    for word in short {
+        let mut statement =
+            connection.prepare("SELECT key, body FROM search WHERE body LIKE ?1")?;
+        let rows = statement.query_map([format!("%{word}%")], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (key, body) = row?;
+            keep(key, 0.0, around(&body, word));
+        }
+    }
+    Ok(found)
+}
+
+/// Six words either side of the first place `word` occurs, the match in
+/// `[brackets]`, on one line.
+fn around(body: &str, word: &str) -> String {
+    const WORDS: usize = 6;
+    let flat = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let lower = body.to_lowercase();
+    // Lowercasing can change byte lengths; then offsets don't carry over.
+    let at = (!word.is_empty() && lower.len() == body.len())
+        .then(|| lower.find(&word.to_lowercase()))
+        .flatten();
+    let Some(at) = at else {
+        let words: Vec<&str> = body.split_whitespace().collect();
+        let more = if words.len() > 2 * WORDS { "…" } else { "" };
+        return format!("{}{more}", words[..words.len().min(2 * WORDS)].join(" "));
+    };
+    let end = at + word.len();
+    let (before, after) = (&body[..at], &body[end..]);
+    let start = before
+        .char_indices()
+        .rev()
+        .filter(|(_, c)| c.is_whitespace())
+        .nth(WORDS)
+        .map_or(0, |(i, c)| i + c.len_utf8());
+    let stop = after
+        .char_indices()
+        .filter(|(_, c)| c.is_whitespace())
+        .nth(WORDS)
+        .map_or(after.len(), |(i, _)| i);
+    format!(
+        "{}{}[{}]{}{}",
+        if start > 0 { "…" } else { "" },
+        flat_edge(&before[start..], &flat),
+        &body[at..end],
+        flat_edge(&after[..stop], &flat),
+        if stop < after.len() { "…" } else { "" },
+    )
+}
+
+/// `text` on one line, keeping a single space at either edge it had one.
+fn flat_edge(text: &str, flat: &dyn Fn(&str) -> String) -> String {
+    let lead = if text.starts_with(char::is_whitespace) {
+        " "
+    } else {
+        ""
+    };
+    let tail = if text.ends_with(char::is_whitespace) && !text.trim().is_empty() {
+        " "
+    } else {
+        ""
+    };
+    match flat(text) {
+        inner if inner.is_empty() => lead.to_string(),
+        inner => format!("{lead}{inner}{tail}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::model::State;
+    use crate::domain::watch::{Actors, Axis, Discussion, Remark};
+
+    fn scratch() -> (tempdir::Dir, Recall) {
+        let dir = tempdir::Dir::new();
+        let recall = Recall::new(dir.path().join("recall.db"));
+        (dir, recall)
+    }
+
+    /// No dev-dependency for one temporary directory.
+    mod tempdir {
+        pub struct Dir(std::path::PathBuf);
+        impl Dir {
+            pub fn new() -> Self {
+                static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let path =
+                    std::env::temp_dir().join(format!("inkling-recall-{}-{n}", std::process::id()));
+                let _ = std::fs::remove_dir_all(&path);
+                std::fs::create_dir_all(&path).unwrap();
+                Self(path)
+            }
+            pub fn path(&self) -> &std::path::Path {
+                &self.0
+            }
+        }
+        impl Drop for Dir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+    }
+
+    fn pr(number: u64) -> Reference {
+        Reference::pull_request("github.com", "dpep", "inkling", number)
+    }
+
+    fn sighting(title: &str, state: State) -> Sighting {
+        Sighting {
+            standing: Standing::PullRequest {
+                state,
+                checks: None,
+                comments: None,
+            },
+            title: title.into(),
+            head: None,
+            failing: None,
+            by: Actors::default(),
+            discussion: None,
+        }
+    }
+
+    fn query(words: &[&str]) -> Query {
+        Query {
+            words: words.iter().map(|w| w.to_string()).collect(),
+            limit: 50,
+            ..Query::default()
+        }
+    }
+
+    fn keys(hits: &[Hit]) -> Vec<&str> {
+        hits.iter().map(|hit| hit.reference.as_str()).collect()
+    }
+
+    #[test]
+    fn the_bundled_sqlite_has_a_trigram_index() {
+        // If a rusqlite upgrade ever drops FTS5 or trigram, fail here rather
+        // than in every recall.
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch("CREATE VIRTUAL TABLE t USING fts5 (x, tokenize = 'trigram')")
+            .unwrap();
+    }
+
+    #[test]
+    fn nothing_recorded_is_nothing_found() {
+        let (_dir, recall) = scratch();
+        assert_eq!(recall.search(&query(&[])).unwrap(), vec![]);
+        assert!(!recall.path().exists(), "a search creates no file");
+    }
+
+    #[test]
+    fn the_index_is_private_to_its_owner() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_dir, recall) = scratch();
+        recall.readings(&[(pr(1), sighting("One", State::Open))], &[]);
+        let mode = std::fs::metadata(recall.path())
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[test]
+    fn a_baseline_reading_makes_its_title_findable() {
+        let (_dir, recall) = scratch();
+        recall.readings(
+            &[
+                (
+                    pr(1),
+                    sighting("Rewrite the web services client", State::Open),
+                ),
+                (pr(2), sighting("Tidy the changelog", State::Merged)),
+            ],
+            &[],
+        );
+        let hits = recall.search(&query(&["services"])).unwrap();
+        assert_eq!(keys(&hits), vec!["github.com/dpep/inkling#1"]);
+        assert_eq!(
+            hits[0].url.as_deref(),
+            Some("https://github.com/dpep/inkling/pull/1")
+        );
+        assert_eq!(hits[0].state, "open");
+        assert_eq!(
+            hits[0].excerpts,
+            vec!["Rewrite the web [services] client github.com/dpep/inkling#1"]
+        );
+    }
+
+    #[test]
+    fn partial_words_and_repository_names_match() {
+        let (_dir, recall) = scratch();
+        recall.readings(
+            &[(
+                pr(1),
+                sighting("Rewrite the web services client", State::Open),
+            )],
+            &[],
+        );
+        assert_eq!(recall.search(&query(&["servi"])).unwrap().len(), 1);
+        assert_eq!(recall.search(&query(&["inkling"])).unwrap().len(), 1);
+        assert_eq!(recall.search(&query(&["SERVICES"])).unwrap().len(), 1);
+        assert_eq!(recall.search(&query(&["graphql"])).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn a_word_too_short_for_the_index_still_matches() {
+        let (_dir, recall) = scratch();
+        recall.readings(&[(pr(1), sighting("Speed up CI on arm", State::Open))], &[]);
+        let hits = recall.search(&query(&["CI"])).unwrap();
+        assert_eq!(keys(&hits), vec!["github.com/dpep/inkling#1"]);
+        assert_eq!(
+            hits[0].excerpts,
+            vec!["Speed up [CI] on arm github.com/dpep/inkling#1"]
+        );
+    }
+
+    #[test]
+    fn a_retitled_item_is_found_by_its_new_title_only() {
+        let (_dir, recall) = scratch();
+        recall.readings(&[(pr(1), sighting("WIP", State::Draft))], &[]);
+        recall.readings(&[(pr(1), sighting("Recall index", State::Open))], &[]);
+        assert_eq!(recall.search(&query(&["WIP"])).unwrap().len(), 0);
+        let hits = recall.search(&query(&["recall"])).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].state, "open");
+    }
+
+    #[test]
+    fn what_a_session_wrote_is_findable_and_marks_it_as_ours() {
+        let (_dir, recall) = scratch();
+        recall.readings(
+            &[
+                (pr(1), sighting("Recall", State::Open)),
+                (pr(2), sighting("Other", State::Open)),
+            ],
+            &[],
+        );
+        recall.notes(
+            "session-abc",
+            &[
+                Note::Did {
+                    reference: pr(1),
+                    action: "opened".into(),
+                },
+                Note::Said {
+                    reference: pr(1),
+                    action: "wrote".into(),
+                    text: "Adds a REST endpoint for the API".into(),
+                },
+            ],
+        );
+        let hits = recall.search(&query(&["endpoint"])).unwrap();
+        assert_eq!(keys(&hits), vec!["github.com/dpep/inkling#1"]);
+        assert_eq!(hits[0].did, vec!["opened", "wrote"]);
+        assert_eq!(hits[0].sessions, vec!["session-abc"]);
+        assert_eq!(hits[0].excerpts, vec!["Adds a REST [endpoint] for the API"]);
+
+        let mine = recall
+            .search(&Query {
+                mine: true,
+                ..query(&[])
+            })
+            .unwrap();
+        assert_eq!(keys(&mine), vec!["github.com/dpep/inkling#1"]);
+        let theirs = recall
+            .search(&Query {
+                session: Some("other".into()),
+                ..query(&[])
+            })
+            .unwrap();
+        assert!(theirs.is_empty());
+        let by_prefix = recall
+            .search(&Query {
+                session: Some("session-a".into()),
+                ..query(&[])
+            })
+            .unwrap();
+        assert_eq!(by_prefix.len(), 1);
+    }
+
+    #[test]
+    fn the_same_thing_done_again_soon_is_logged_once() {
+        let (_dir, recall) = scratch();
+        let viewed = Note::Did {
+            reference: pr(1),
+            action: "viewed".into(),
+        };
+        recall.notes("s1", &[viewed.clone(), viewed.clone()]);
+        recall.notes("s2", &[viewed]);
+        let rows: i64 = Connection::open(recall.path())
+            .unwrap()
+            .query_row("SELECT count(*) FROM log", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(rows, 2, "once per session");
+    }
+
+    #[test]
+    fn who_matches_commenters_and_actors() {
+        let (_dir, recall) = scratch();
+        let mut talked = sighting("Web services", State::Open);
+        talked.discussion = Some(Discussion {
+            remarks: vec![Remark {
+                id: "IC_1".into(),
+                at: "2026-12-01T10:00:00Z".parse().unwrap(),
+                by: "@sarah".into(),
+                lines: 0,
+                body: true,
+                approval: false,
+            }],
+            total: 1,
+            complete_after: None,
+        });
+        recall.readings(
+            &[
+                (pr(1), talked.clone()),
+                (pr(2), sighting("Quiet", State::Open)),
+            ],
+            &[],
+        );
+        // Read again: the same comment is logged once.
+        recall.readings(&[(pr(1), talked)], &[]);
+        let hits = recall
+            .search(&Query {
+                who: Some("Sarah".into()),
+                ..query(&[])
+            })
+            .unwrap();
+        assert_eq!(keys(&hits), vec!["github.com/dpep/inkling#1"]);
+        assert_eq!(hits[0].people, vec!["@sarah"]);
+
+        let event = Event {
+            seq: 1,
+            at: Utc::now(),
+            reference: pr(2),
+            axis: Axis::State,
+            from: "open".into(),
+            to: "merged".into(),
+            title: "Quiet".into(),
+            detail: Some("by @alice".into()),
+            job: None,
+            receipt_for: Default::default(),
+            partial: false,
+            lines: 0,
+            after: None,
+            audience: Default::default(),
+        };
+        recall.readings(&[], &[event]);
+        let hits = recall
+            .search(&Query {
+                who: Some("@alice".into()),
+                source: Some("github".into()),
+                ..query(&[])
+            })
+            .unwrap();
+        assert_eq!(keys(&hits), vec!["github.com/dpep/inkling#2"]);
+    }
+
+    #[test]
+    fn a_time_window_keeps_what_happened_in_it() {
+        let (_dir, recall) = scratch();
+        let mut old = sighting("Old", State::Open);
+        old.discussion = None;
+        recall.readings(&[(pr(1), old)], &[]);
+        let later = Utc::now() + chrono::TimeDelta::days(1);
+        let hits = recall
+            .search(&Query {
+                since: Some(later),
+                ..query(&[])
+            })
+            .unwrap();
+        assert!(hits.is_empty());
+        let earlier = Utc::now() - chrono::TimeDelta::days(1);
+        let hits = recall
+            .search(&Query {
+                since: Some(earlier),
+                ..query(&[])
+            })
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        let hits = recall
+            .search(&Query {
+                until: Some(earlier),
+                ..query(&[])
+            })
+            .unwrap();
+        assert!(hits.is_empty());
+    }
+
+    #[test]
+    fn without_words_the_newest_comes_first_and_the_limit_holds() {
+        let (_dir, recall) = scratch();
+        recall.readings(&[(pr(1), sighting("First", State::Open))], &[]);
+        std::thread::sleep(Duration::from_millis(1100));
+        recall.readings(&[(pr(2), sighting("Second", State::Open))], &[]);
+        let hits = recall.search(&query(&[])).unwrap();
+        assert_eq!(
+            keys(&hits),
+            vec!["github.com/dpep/inkling#2", "github.com/dpep/inkling#1"]
+        );
+        let hits = recall
+            .search(&Query {
+                limit: 1,
+                ..query(&[])
+            })
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+    }
+
+    #[test]
+    fn a_newer_schema_is_left_alone() {
+        let (_dir, recall) = scratch();
+        recall.readings(&[(pr(1), sighting("One", State::Open))], &[]);
+        Connection::open(recall.path())
+            .unwrap()
+            .execute_batch("PRAGMA user_version = 99")
+            .unwrap();
+        // Writes drop quietly; reads refuse with a reason.
+        recall.readings(&[(pr(2), sighting("Two", State::Open))], &[]);
+        let error = recall.search(&query(&[])).unwrap_err();
+        assert!(error.contains("newer version"), "{error}");
+    }
+
+    #[test]
+    fn a_quote_in_the_words_is_not_query_syntax() {
+        let (_dir, recall) = scratch();
+        recall.readings(
+            &[(pr(1), sighting("Say \"hello\" OR NOT", State::Open))],
+            &[],
+        );
+        assert_eq!(recall.search(&query(&["\"hello\""])).unwrap().len(), 1);
+        assert_eq!(recall.search(&query(&["NOT"])).unwrap().len(), 1);
+    }
+}
