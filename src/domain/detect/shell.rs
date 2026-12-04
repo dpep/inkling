@@ -277,7 +277,7 @@ fn scan(line: &str, offset: usize, depth: usize, found: &mut Found) {
                 }
                 b'<' | b'>' => code.end(line, i, offset, depth, found),
                 // `f()`: a function, whose body's first word is a command.
-                b'(' if code.word.is_some() && b.get(i + 1) == Some(&b')') => {
+                b'(' if code.word.is_some() && b[i - 1] != b'$' && b.get(i + 1) == Some(&b')') => {
                     code.end(line, i, offset, depth, found);
                     code.expect = true;
                     i += 1;

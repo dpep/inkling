@@ -1501,3 +1501,13 @@ git push --no-verify origin feat
 >>>>>
 touched github.com/o/r#99 <git push>
 pushed o/r:main
+=====
+echo $() gh pr merge https://github.com/o/r/pull/5
+-----
+
+>>>>>
+nothing
+=====
+echo x$() git push
+>>>>>
+nothing
