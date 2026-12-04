@@ -848,30 +848,48 @@ tool call:
   shape. `gh pr list` is excluded because it names everybody's pull requests,
   not the caller's.
 
-**Only commands the shell runs.** A command counts in command position:
-the start of the line, or after `;`, `&&`, `||`, `|`, a newline, `(`, `$(`
-or a backtick, outside quotes, and past any `VAR=value` or reserved word.
-The string a shell runs with `-c` is a command line of its own. A heredoc's
-body and a comment are not. So `python3 mk.py 'gh pr comment <url>'` and
-`echo '{"command":"git push"}' | …` watch nothing, and `bash -c 'gh pr view
-<url>'` does. `detect::shell` is that much of the grammar and no more.
-A command is read only as far as it goes — to the next separator, the `)`,
-backtick or `-c` quote that closes it, or a comment — with one lexer for
-every reader, so what the hook watches, what it takes as a receipt and what
-recall keeps agree on its words. A wrapper that runs the rest as it is
-(`command`, `exec`, `nohup`, `builtin`, `time`, `sudo`, `timeout <duration>`,
-`env NAME=value`) is passed over, past its `-` options; one whose option takes
-a value (`timeout -s KILL 60`, `sudo -u bob`) is read as no match, never a
-wrong one. `xargs` and the like, which build a command of their own, don't
-count. The command word is matched by its file name: `/opt/homebrew/bin/gh`
-is `gh`.
+**Only commands the shell runs.** Agents quote commands all the time — in a
+script's arguments, a JSON payload, a heredoc — and a quoted `gh pr comment
+<url>` touched nothing. So a command counts only in command position, and
+`detect::shell` is that much of the shell grammar and no more:
+
+- **Where a command starts:** the start of the line, or after `;`, `&&`,
+  `||`, `|`, a newline, `(`, `$(` or a backtick, outside quotes, past any
+  `VAR=value` or reserved word. The string a shell runs with `-c` is a
+  command line of its own. A heredoc's body and a comment are not.
+- **Where it ends:** the next separator, the `)`, backtick or `-c` quote that
+  closes it, or a comment. One lexer serves every reader, so what the hook
+  watches, what it takes as a receipt and what recall keeps agree on the
+  command's words.
+- **Wrappers:** one that runs the rest as it is (`command`, `exec`, `nohup`,
+  `builtin`, `time`, `sudo`, `timeout <duration>`, `env NAME=value`) is
+  passed over, past its `-` options. One whose option takes a value
+  (`timeout -s KILL 60`, `sudo -u bob`) reads as no match, never a wrong one.
+  `xargs` and the like build a command of their own and don't count.
+- **The command word** is matched by its file name: `/opt/homebrew/bin/gh` is
+  `gh`.
+
+So `python3 mk.py 'gh pr comment <url>'` and `echo '{"command":"git push"}' |
+…` watch nothing, and `bash -c 'gh pr view <url>'` does.
+
+**Prose is not a target.** A `gh pr` command's `--body`, `--title`,
+`--subject` and `--body-file` values are skipped, flag and value together: a
+description that links other pull requests says nothing about which one the
+command touched. `gh pr merge 5 --subject "Revert <url>"` watches #5.
+Arguments on either side of the prose still count. `gh pr view` prints the
+body, so its output is skipped too.
+
+**A pull request by number needs its repository.** `gh pr view 33 --repo
+o/r` is as complete as a URL when the number is the first argument once
+`--repo` is set aside; a bare `gh pr view 33` is not (see [A pull request
+named by a bare number](#not-built-and-what-would-change-that)).
 
 ### A push watches the pull requests it updated
 
 `git push` to an existing pull request prints no URL — measured on the probe
 repository, the whole output is `To github.com:owner/repo.git` and one
-`abc..def  branch -> branch` line — so until this, updating a pull request,
-the commonest way to start CI, watched nothing. The rule:
+`abc..def  branch -> branch` line — yet updating a pull request is the
+commonest way to start CI. The rule:
 
 > A push watches every **open** pull request whose head is **exactly** the
 > repository and branch git says it pushed to.
@@ -880,7 +898,8 @@ Read from git's own report, not the command: the `To <remote>` line names the
 repository (scp-style, `ssh://` or `https://`, on a configured GitHub host),
 and each ref line that *landed* — fast-forward, `+` forced, `* [new branch]` —
 names a remote branch. Tags, deletions, rejections and `up to date` changed no
-pull request. `git -C <dir> push` counts too; the gate used to miss it.
+pull request. `git -C <dir> push` counts too. `--dry-run` (`-n`) prints the
+same report for a push that never happened, so it is skipped.
 
 Then, per branch, cheapest first:
 
@@ -902,7 +921,7 @@ Then, per branch, cheapest first:
    10s (`PUSH_LOOKUP_BUDGET`) around the token command and the request.
 
 The head lives **on the watch** (`Watch::head`), written by the lookup and
-refreshed by every reading, which now asks for `headRefName` and
+refreshed by every reading, which asks for `headRefName` and
 `headRepository` in the same query. Not a branch → PR map of its own: that
 would go stale the day a branch gets a new pull request, while a watch can't
 outlive the pull request it describes. After a watch expires the next push
@@ -1381,119 +1400,134 @@ and posting to make one was off limits.
 
 ## Recall
 
-`inkling recall` searches `recall.db`, a local SQLite index of what
-readings returned and what sessions did. "What was that PR we worked on the
-other day?" and "wasn't Sarah talking about web services?" were questions with
-nowhere to look: `watches.json` forgets every event after 72h, and the hooks
-saw everything a session opened, pushed and wrote but kept none of it.
+`inkling recall` searches `recall.db`, a local SQLite index of what readings
+returned and what sessions did. It answers "what was that PR we worked on the
+other day?" and "wasn't Sarah talking about web services?", which otherwise
+have nowhere to look: `watches.json` forgets every event after 72h, and the
+hooks see everything a session opens, pushes and writes but keep none of it.
 
 **It observes the observer.** Readings (`Poller::read_and_record`, after the
 store's lock is let go) and the `post-tool` hook write to it as a side effect.
-Only `inkling recall` reads it. Nothing that decides what to watch, or what to
-push, ever does, so a write that fails is logged and dropped. Recall going stale
-never costs a reading, a hook or a push.
+Only `inkling recall` reads it. Nothing that decides what to watch or what to
+push ever does, so a write that fails is logged and dropped: recall going
+stale never costs a reading, a hook or a push.
 
-**Two tables, not a schema for later.** `items` holds the latest title and
-state per reference. `log` is append-only and holds four kinds of row:
+**Narrow by time, person and words; the reader judges.** The CLI does nothing
+more. Deciding that "web services" means the PR titled "REST client" is the
+consuming agent's job, which keeps judgement out of Inkling ([Observe, never
+act](#observe-never-act)). A trigram FTS5 index over titles and what sessions
+wrote matches parts of words in any case. It doesn't tolerate typos, and a
+word under three characters falls back to `LIKE`.
 
-- every transition;
-- who commented, reviewed, approved, replied, posted, merged or toggled draft, and when;
-- what a session did: opened, pushed, viewed, merged, commented, reviewed;
-- what a session wrote.
-
-A trigram FTS5 index over titles and that writing matches parts of words in any
-case. It doesn't tolerate typos, and a word under three characters falls back to
-`LIKE`. The CLI narrows by time, person and words, nothing more. Deciding that
-"web services" means the PR titled "REST client" is the consuming agent's job,
-which keeps the judgement out of Inkling ([Observe, never
-act](#observe-never-act)).
-
-**The session's own words, and nobody else's.** That is the line, and it extends
-[Why no prose](#slack-messages) rather than crossing it. A push still carries no
-text. Recall goes further and stores text, but only text a session wrote
-itself, and only as the hook reads it off the session's own call:
+**The session's own words, and nobody else's.** That is the line, and it
+extends [Why no prose](#slack-messages) rather than crossing it. A push still
+carries no text. Recall stores text, but only text a session wrote itself, read
+off the session's own call:
 
 - the `--title` and `--body` of `gh pr create`;
-- the body of a `gh pr comment` or `gh pr review` naming a URL, or an
+- the body of a `gh pr comment` or `gh pr review`, or an
   `acli jira workitem comment`;
 - the message the Slack send tool posted.
 
-It never stores what a command printed. `gh pr view --comments` output, Slack
-read tools, comment bodies and review bodies stay out, because those are other
-people's prose. Recall would hand that prose back to a later turn, picked out by
-words an attacker can choose. Titles and summaries were already held (they are
-in every event), so indexing them changes nothing.
+It never stores what a command printed: `gh pr view --comments` output, Slack
+read tools, comment and review bodies. Those are other people's prose, and
+recall would hand them back to a later turn, picked out by words an attacker
+can choose. Titles and summaries are already in every event, so indexing them
+changes nothing.
 
-**Capture is a separate pass.** `domain::said` parses the words and
-`main::captured` builds the rows. Neither feeds back into `detect`, so a link in
-a description still never starts a watch. The body is read back from inline
-quotes and from the one heredoc form agents write bodies with,
-`--body "$(cat <<'EOF' … EOF)"`. A variable, `--body-file` or any other
-substitution is skipped rather than read. A comment on a pull request named only
-by a bare number, with no `--repo`, is skipped too, for the reason in [A
-pull request named by a bare number](#not-built-and-what-would-change-that).
+### What it holds
 
-**Smaller decisions.**
+Two tables, not a schema for later. `items` holds the latest title and state
+per reference. `log` is append-only, with four kinds of row:
 
-- The file is written `0600`, uses WAL, and has a 250ms busy timeout. Every
-  write is a `BEGIN IMMEDIATE` transaction. The default, deferred, reads
-  before it writes, and a read can't wait to become a write: it fails at
-  once when another process wrote in between, without waiting out the
-  timeout. A review measured four writers losing 659 of 801 rows that way.
-  The hook and the server collide like that every time a hook lands during a
-  poll.
-- A poll that finds nothing changed writes nothing. A title or state that
-  changed is the only reason an item row is rewritten.
-- `--who`, like `--mine`, is bounded by `--since` and `--until`: involved in
-  that window. It matches actors only, never a transition's text, which names
-  a check or an emoji as often as a person. A merge or draft toggle is dated
-  by GitHub's `mergedAt` or the toggle's `createdAt`, asked in the same query;
-  failing that, by the transition, and failing that, no later than the item's
-  latest row, so a first reading of an old pull request doesn't make it recent.
-- `PRAGMA user_version` counts the steps of a migration ladder. A write
-  applies the missing steps inside its `BEGIN IMMEDIATE`, re-reading the
-  version under the lock, so two processes never both migrate. A file newer
-  than the build is left alone, as `watches.json` is. A read of an older file
-  it can write migrates it first: reads are written against this build's
-  columns, and a quiet server may not write for hours.
-- Otherwise reads open the file read-only, so they never create or convert
-  it; a file no Inkling has written (version 0) reads as an empty index. A file this process
-  can't write, or one in a directory it can't write, is opened immutable: WAL
-  would otherwise create `-wal` and `-shm` with the file's read-only mode, and
-  they would outlive a fix to its permissions. A write skips such a file for
-  the same reason, and a read-only sidecar counts as a read-only file.
-- Something at the path that isn't a regular file is refused by reads and
-  writes alike: opening a FIFO waits forever.
-- A write that fails is only logged, so `inkling status` probes for one: a
-  write rolled back, which a read-only file or sidecar, a dropped table or a
-  full disk refuses. With no file yet, it checks the directory the first write
-  would create it in, so an index that can never fill doesn't read as empty. It also says when the index was last written, which is how a hook
+- every transition;
+- who commented, reviewed, approved, replied, posted, merged or toggled draft,
+  and when;
+- what a session did: opened, pushed, viewed, commented, reviewed, approved,
+  requested changes, edited, readied, drafted, enabled or disabled auto-merge,
+  merged, posted;
+- what a session wrote.
+
+How rows get there:
+
+- **Capture is a separate pass.** `domain::said` parses the words and
+  `main::captured` builds the rows. Neither feeds back into `detect`, so a link
+  in a description still never starts a watch. A body is read from inline
+  quotes and from the one heredoc form agents write bodies with,
+  `--body "$(cat <<'EOF' … EOF)"`. A variable, `--body-file` or any other
+  substitution is skipped rather than read. So is a pull request named by a
+  bare number with no `--repo` ([A pull request named by a bare
+  number](#not-built-and-what-would-change-that)).
+- **One command, one verb.** A command line that names one pull request twice
+  did the weightier thing: `if gh pr checks <url>; then gh pr merge <url>; fi`
+  merged it. The order is merge, then review, comment, ready, edit, open, push,
+  and last view or checks. `gh pr merge --auto` is `enabled auto-merge`, not
+  `merged`: the merge happens later, if at all.
+- **Repetition is one row.** The same action on the same thing by the same
+  session within an hour is one row, so a `gh pr view` loop doesn't fill the
+  log. A poll that finds nothing changed writes nothing; only a changed title
+  or state rewrites an item.
+- **A session's text is capped at 64 KiB.** Indexing a pasted 8 MB log holds
+  the write lock for about a second, long enough to starve every other writer.
+- **Titles arrive early.** The hook seeds an item's title from
+  `gh pr create --title`, so a pull request it opened has a name before the
+  first reading. A Slack post is titled by its first line. A reading's title
+  always wins.
+- **No backfill.** The index starts empty the day it is installed.
+
+### What a query means
+
+- **Activity is what happened, not when a watch was last read.** A pull
+  request the server polls every minute while nothing moves didn't happen
+  yesterday. An item counts in a window if it was first seen there or has a
+  log row there, and results without words come newest activity first.
+- **`--who` and `--mine` are bounded by the window.** With `--since` or
+  `--until`, each means involved within it: "what were we working on
+  yesterday" is what we did yesterday.
+- **`--who` matches actors only**, never a transition's text, which names a
+  check or an emoji as often as a person. A merge or draft toggle is dated by
+  GitHub's `mergedAt` or the toggle's `createdAt`, asked in the same query;
+  failing that, by the transition; failing that, no later than the item's
+  latest row, so a first reading of an old pull request doesn't make it
+  recent.
+- **`--mine` means a session did or wrote something on it**, not that it
+  watched it: nearly everything is watched.
+- **`--session` narrows what a hit says was done, and by whom, to that
+  session.** A prefix that matches two sessions is refused, naming both.
+
+### The file
+
+- **Every write is `BEGIN IMMEDIATE`.** The file is `0600`, in WAL mode, with a
+  250ms busy timeout. SQLite's default deferred transaction reads before it
+  writes, and a read can't wait to become a write: it fails at once when
+  another process wrote in between. A review measured four writers losing 659
+  of 801 rows that way, and the hook and the server collide like that every
+  time a hook lands during a poll.
+- **Migration is a ladder under the write lock.** `PRAGMA user_version` counts
+  its steps. A write applies the missing ones inside its `BEGIN IMMEDIATE`,
+  re-reading the version under the lock, so two processes never both migrate.
+  A read of an older file it can write migrates it first, since reads are
+  written against this build's columns and a quiet server may not write for
+  hours. A file newer than the build is left alone, as `watches.json` is.
+- **Reads otherwise open read-only**, so they never create or convert the file;
+  one no Inkling has written (version 0) reads as an empty index.
+- **A file it can't write is opened immutable**, as is one in a directory it
+  can't write. WAL would otherwise create `-wal` and `-shm` with the file's
+  read-only mode, and they would outlive a fix to its permissions. A write
+  skips such a file for the same reason, and a read-only sidecar counts as a
+  read-only file.
+- **Anything at the path that isn't a regular file is refused**: opening a FIFO
+  waits forever.
+- **`inkling status` probes a write**, since a failed one is only logged: it
+  writes and rolls back, which a read-only file or sidecar, a dropped table or
+  a full disk refuses. With no file yet, it checks the directory the first
+  write would create it in, so an index that can never fill doesn't read as
+  empty. It also says when the index was last written, which is how a hook
   that stopped running shows.
-- `recall.db` sits beside the watch store in use, as the server's files do, so
-  a scratch `--watches` never writes into the live index.
-- The file is disposable: it holds only what Inkling has already seen, so
+- **It sits beside the watch store in use**, as the server's files do, so a
+  scratch `--watches` never writes into the live index.
+- **It is disposable.** It holds only what Inkling has already seen, so
   `rm recall.db*` is the fix for a damaged one, and read errors say so.
-- The same action on the same thing by the same session within an hour is one
-  row, so a `gh pr view` loop doesn't fill the log.
-- A command line that names one pull request twice did the weightier thing:
-  `if gh pr checks <url>; then gh pr merge <url>; fi` merged it. Merge, then a
-  review, a comment, ready, edit, open, push, and last a view or checks.
-- A session's text is kept to its first 64 KiB. Indexing a pasted 8 MB log
-  holds the write lock for about a second, long enough to starve every other
-  writer.
-- `--mine` means a session did or wrote something on it. It does not mean
-  watched it, because nearly everything is watched. With `--since` or
-  `--until`, it means the session did it within that window: "what were we
-  working on yesterday" is what we did yesterday. `--session` narrows what a
-  hit says was done, and by whom, to that session.
-- Activity is what happened, not when a watch was last read. A pull request
-  the server polls every minute while nothing moves didn't happen yesterday.
-  An item counts in a window if it was first seen there or has a log row
-  there, and results without words come newest activity first.
-- The hook seeds an item's title from `gh pr create --title`, so a pull
-  request it opened has a name before the first reading. A Slack post it
-  sent is titled by its first line. A reading's title always wins.
-- There is no backfill. The index starts empty the day it ships.
 
 ## Not built, and what would change that
 
