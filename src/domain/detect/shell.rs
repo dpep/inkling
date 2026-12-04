@@ -182,10 +182,7 @@ fn scan(line: &str, offset: usize, depth: usize, found: &mut Found) {
             Some(Frame::Double) => match c {
                 b'"' => pop = true,
                 b'\\' => i += 1,
-                b'$' if line[i..].starts_with("$((") => match arithmetic(line, i) {
-                    Some(end) => i = end,
-                    None => break,
-                },
+                b'$' if let Some(end) = arithmetic(line, i) => i = end,
                 b'$' if b.get(i + 1) == Some(&b'(') => {
                     i += 1;
                     push = Some(Frame::Code(Code::new(Some(b')'))));
@@ -236,12 +233,9 @@ fn scan(line: &str, offset: usize, depth: usize, found: &mut Found) {
                     i += 1;
                 }
                 b'(' => push = Some(Frame::Code(Code::new(Some(b')')))),
-                b'$' if line[i..].starts_with("$((") => {
+                b'$' if let Some(end) = arithmetic(line, i) => {
                     code.begin(i, offset);
-                    match arithmetic(line, i) {
-                        Some(end) => i = end,
-                        None => break,
-                    }
+                    i = end;
                 }
                 // ANSI-C quoting, where `\'` doesn't close it.
                 b'$' if b.get(i + 1) == Some(&b'\'') => {
@@ -307,9 +301,20 @@ fn scan(line: &str, offset: usize, depth: usize, found: &mut Found) {
 }
 
 /// Where the `))` closing the `$((` at `at` ends: arithmetic, whose `<<` is
-/// a shift and not a heredoc.
+/// a shift and not a heredoc. `None` when its parentheses close one at a
+/// time, as `$((cd r && x) 2>&1)` does: a command substitution of a subshell.
 fn arithmetic(line: &str, at: usize) -> Option<usize> {
-    line[at + 3..].find("))").map(|n| at + 3 + n + 1)
+    let b = line[at..].strip_prefix("$((")?.as_bytes();
+    let mut depth = 0usize;
+    for (n, c) in b.iter().enumerate() {
+        match c {
+            b'(' => depth += 1,
+            b')' if depth > 0 => depth -= 1,
+            b')' => return (b.get(n + 1) == Some(&b')')).then_some(at + 3 + n + 1),
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Where the `'` closing a `$'…'` string whose text starts at `from` is.

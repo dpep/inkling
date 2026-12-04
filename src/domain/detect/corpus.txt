@@ -1117,3 +1117,34 @@ cat <<-'EOF' && grep x <<<y
 echo done
 >>>>>
 nothing
+=====
+out=$((cd repo && gh pr merge https://github.com/o/r/pull/7) 2>&1)
+-----
+
+>>>>>
+touched github.com/o/r#7 <gh pr merge>
+acted State github.com/o/r#7
+=====
+out=$((cd repo && gh pr merge https://github.com/o/r/pull/7) 2>&1); echo $((1+2))
+-----
+
+>>>>>
+touched github.com/o/r#7 <gh pr merge>
+acted State github.com/o/r#7
+=====
+echo "$((cd repo && git push) 2>&1)"
+>>>>>
+touched github.com/o/r#99 <git push>
+pushed o/r:main
+=====
+echo $((1+(2<<1)))
+git push
+>>>>>
+touched github.com/o/r#99 <git push>
+pushed o/r:main
+=====
+echo $(( (1<<2) ))
+git push
+>>>>>
+touched github.com/o/r#99 <git push>
+pushed o/r:main
