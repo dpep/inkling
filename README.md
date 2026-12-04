@@ -354,6 +354,8 @@ Two caveats:
 ### What `post-tool` watches
 
 It is deliberately narrow: being wrong means a session told about something nobody asked for.
+A command counts only where the shell runs it, including inside `bash -c '…'`; one quoted as
+another program's argument doesn't.
 
 - `gh pr create|view|checks|ready|merge|edit|comment|review`: the pull request named in the
   command's own arguments, up to any `--body` or `--title`, plus the URL `gh pr create` prints. A

@@ -604,8 +604,8 @@ removed for replies and reactions.
 > shows it, `--json` marks it `own` — but it starts no turn. Every other
 > reader of the watch is pushed as before.
 
-What counts, read by the `post-tool` hook from the command as run (at the
-start of a shell segment, as for `touched`; never a mention in a heredoc or
+What counts, read by the `post-tool` hook from the command as run (in
+command position, as for `touched`; never a mention in quotes, a heredoc or
 a commit message):
 
 - `acli jira workitem transition --key A-1[,A-2…]`: each key's status.
@@ -847,6 +847,15 @@ tool call:
   output is not read: `UTF-8`, `SHA-256` and `CVE-2024` are all issue keys by
   shape. `gh pr list` is excluded because it names everybody's pull requests,
   not the caller's.
+
+**Only commands the shell runs.** A command counts in command position:
+the start of the line, or after `;`, `&&`, `||`, `|`, a newline, `(`, `$(`
+or a backtick, outside quotes, and past any `VAR=value` or reserved word.
+The string a shell runs with `-c` is a command line of its own. A heredoc's
+body and a comment are not. So `python3 mk.py 'gh pr comment <url>'` and
+`echo '{"command":"git push"}' | …` watch nothing, and `bash -c 'gh pr view
+<url>'` does. `detect::shell` is that much of the grammar and no more.
+Commands behind a wrapper (`xargs`, `timeout`, `env`) don't count.
 
 ### A push watches the pull requests it updated
 

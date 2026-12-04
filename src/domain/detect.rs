@@ -9,6 +9,8 @@ use crate::domain::model::Reference;
 use crate::domain::watch::{Axis, Head, Receipt};
 use iriq::Extractor;
 
+mod shell;
+
 /// What a positional argument turned out to mean.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
@@ -253,7 +255,7 @@ pub const MAX_REFERENCES: usize = 8;
 /// a pull request or an issue stops here, before any parsing and before the
 /// store is opened.
 pub fn worth_reading(command: &str) -> bool {
-    is_push(command)
+    might_push(command)
         || command.contains(BROWSE)
         || command.contains(ISSUE_COMMAND)
         || PULL_COMMANDS.iter().any(|verb| command.contains(verb))
@@ -397,67 +399,16 @@ fn created(command: &str, output: &str, hosts: &[String]) -> Option<Reference> {
     fresh.next().is_none().then_some(one)
 }
 
-/// Where `verb` is run as a command, rather than quoted inside one: at the
-/// start of a shell segment (after any `VAR=value`), and not in a heredoc's
-/// body. A hook payload or commit message that mentions `gh pr view <url>`
-/// is not a command about that pull request.
+/// Where `verb` is run as a command, rather than quoted inside one: in
+/// command position, as `shell` defines it. A hook payload or commit message
+/// that mentions `gh pr view <url>` is not a command about that pull request.
 pub(crate) fn run_at(command: &str, verb: &str) -> Option<usize> {
-    let mut heredoc: Option<&str> = None;
-    let mut offset = 0;
-    for line in command.split_inclusive('\n') {
-        let start = offset;
-        offset += line.len();
-        if let Some(end) = heredoc {
-            if line.trim() == end {
-                heredoc = None;
-            }
-            continue;
-        }
-        heredoc = heredoc_end(line);
-        for (i, _) in line.match_indices(verb) {
-            if starts_segment(&line[..i]) {
-                return Some(start + i);
-            }
-        }
-    }
-    None
-}
-
-/// The delimiter a line's `<<WORD`, `<<-WORD` or `<<'WORD'` opens a heredoc with.
-fn heredoc_end(line: &str) -> Option<&str> {
-    let (_, rest) = line.split_once("<<")?;
-    let word = rest.trim_start_matches('-').trim_start();
-    let word = word.split_whitespace().next()?;
-    let word = word.trim_matches(|c| c == '\'' || c == '"');
-    (!word.is_empty() && !word.starts_with('<')).then_some(word)
-}
-
-/// Whether what precedes a word on its line leaves it in command position.
-fn starts_segment(before: &str) -> bool {
-    let mut before = before.trim_end();
-    let last = loop {
-        let (head, last) = before
-            .rsplit_once(char::is_whitespace)
-            .unwrap_or(("", before));
-        // Environment assignments: `GH_HOST=x gh pr view …`.
-        if !is_assignment(last) {
-            break last;
-        }
-        before = head.trim_end();
-    };
-    // Quotes aren't tracked, so `echo 'a; gh pr view …'` still counts.
-    before.is_empty()
-        || ["then", "do", "else"].contains(&last)
-        || ["&&", "||", ";", "|", "(", "{", "`"]
-            .iter()
-            .any(|s| before.ends_with(s))
-}
-
-fn is_assignment(word: &str) -> bool {
-    word.split_once('=').is_some_and(|(name, _)| {
-        !name.is_empty()
-            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-            && !name.starts_with(|c: char| c.is_ascii_digit())
+    shell::command_starts(command).into_iter().find(|&at| {
+        command[at..].strip_prefix(verb).is_some_and(|rest| {
+            rest.chars()
+                .next()
+                .is_none_or(|c| !(c.is_alphanumeric() || c == '-' || c == '_'))
+        })
     })
 }
 
@@ -757,11 +708,41 @@ impl Pushed {
 
 /// Whether a command runs `git push`, however `git` was pointed at a repo.
 fn is_push(command: &str) -> bool {
+    might_push(command)
+        && shell::command_starts(command)
+            .into_iter()
+            .any(|at| runs_push(&command[at..]))
+}
+
+/// The gate's half of `is_push`: substrings only.
+fn might_push(command: &str) -> bool {
     command.contains("git push")
         || command
             .split_whitespace()
             .skip_while(|word| *word != "git")
             .any(|word| word == "push")
+}
+
+/// Whether the simple command at the start of `at` is `git … push`, past
+/// git's global options.
+fn runs_push(at: &str) -> bool {
+    let Some(words) = words(at) else {
+        return false;
+    };
+    let mut words = words.iter().map(String::as_str);
+    if words.next().and_then(|git| git.rsplit('/').next()) != Some("git") {
+        return false;
+    }
+    while let Some(word) = words.next() {
+        match word {
+            "-C" | "-c" => {
+                words.next();
+            }
+            option if option.starts_with('-') => {}
+            subcommand => return subcommand == "push",
+        }
+    }
+    false
 }
 
 /// The branches a `git push`'s output says it updated on a GitHub host.
@@ -1247,6 +1228,56 @@ mod touched_tests {
             r#"git commit -m "fix: gh pr view https://github.com/dpep/inkling/pull/7 no longer hangs""#,
         ] {
             assert_eq!(names(command, ""), Vec::<String>::new(), "{command}");
+        }
+    }
+
+    #[test]
+    fn a_command_inside_a_quoted_argument_is_not_run() {
+        // Observed live: each of these registered a watch as if run.
+        for command in [
+            "python3 mk.py 'gh pr comment https://github.com/dpep/inkling/pull/7'",
+            "python3 mk.py 'a; gh pr view https://github.com/dpep/inkling/pull/7'",
+            "python3 mk.py 'first line\ngh pr view https://github.com/dpep/inkling/pull/7'",
+            "echo \"a && gh pr view https://github.com/dpep/inkling/pull/7\"",
+            "# gh pr view https://github.com/dpep/inkling/pull/7",
+            "echo x # ; gh pr view https://github.com/dpep/inkling/pull/7",
+            "git commit -m \"$(cat <<'EOF'\nfix\ngh pr view https://github.com/dpep/inkling/pull/7\nEOF\n)\"",
+        ] {
+            assert_eq!(names(command, ""), Vec::<String>::new(), "{command}");
+        }
+    }
+
+    #[test]
+    fn a_command_the_shell_runs_counts_wherever_it_sits() {
+        for command in [
+            "bash -c 'gh pr view https://github.com/dpep/inkling/pull/7'",
+            "sh -lc \"cd repo && gh pr view https://github.com/dpep/inkling/pull/7\"",
+            "echo \"$(gh pr view https://github.com/dpep/inkling/pull/7)\"",
+            "x=`gh pr view https://github.com/dpep/inkling/pull/7`",
+            "if true; then gh pr view https://github.com/dpep/inkling/pull/7; fi",
+            "make 2>&1 | gh pr view https://github.com/dpep/inkling/pull/7",
+            "echo 'a; b' && gh pr view https://github.com/dpep/inkling/pull/7",
+        ] {
+            assert_eq!(
+                names(command, ""),
+                ["github.com/dpep/inkling#7"],
+                "{command}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_push_counts_only_where_git_runs_it() {
+        let output = "To github.com:dpep/inkling.git\n   1a2b3c4..5d6e7f8  main -> main\n";
+        for command in [
+            r#"echo '{"command":"git push"}' | inkling hook post-tool"#,
+            "git log --grep push",
+            "echo git; ls push",
+        ] {
+            assert!(pushed(command, output, &hosts()).is_empty(), "{command}");
+        }
+        for command in ["git push", "cd x && git -C /repo push origin main"] {
+            assert_eq!(pushed(command, output, &hosts()).len(), 1, "{command}");
         }
     }
 
