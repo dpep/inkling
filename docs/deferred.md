@@ -186,10 +186,12 @@ Each was raised in review and judged not worth its cost yet.
   verb's flags and which take values, and that table drifts with each gh
   release. A gap in it watches the wrong pull request, which is worse than
   watching none. The number-first form covers how agents write it.
-- **Redacting an invalid `config set` value from the TOML error.** The error
-  goes only to the person who just typed the value, at their own terminal, and
-  the config is meant to name the command or variable that yields a token,
-  not hold the token.
+- **Redacting an invalid `config set` value from the TOML error.** The value
+  reaches the ERROR log line inside toml's own message (`config_edit.rs`,
+  `WouldBeInvalid`), and blanking it there would also blank unrelated text
+  when the value is short. It matters because `[slack.mcp] headers` can hold
+  a literal token. Revisit by logging the error's kind and position instead
+  of toml's snippet.
 - **A structured `by` on `Event`.** Who caused a transition lives in the `to`
   text (`merged by @dpep`). Splitting it out changes event wording and the
   store, so it belongs with the next change to event wording, not on its own.
