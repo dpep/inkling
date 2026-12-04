@@ -83,32 +83,28 @@ if gh pr checks https://github.com/o/r/pull/7; then gh pr merge https://github.c
 -----
 
 >>>>>
-# wrong: the merge, review or comment should be the reason
-touched github.com/o/r#7 <gh pr checks>
+touched github.com/o/r#7 <gh pr merge>
 acted State github.com/o/r#7
 =====
 while ! gh pr checks https://github.com/o/r/pull/7; do sleep 30; done; gh pr merge https://github.com/o/r/pull/7
 -----
 
 >>>>>
-# wrong: the merge, review or comment should be the reason
-touched github.com/o/r#7 <gh pr checks>
+touched github.com/o/r#7 <gh pr merge>
 acted State github.com/o/r#7
 =====
 gh pr view https://github.com/o/r/pull/7 && gh pr review https://github.com/o/r/pull/7 --approve
 -----
 
 >>>>>
-# wrong: the merge, review or comment should be the reason
-touched github.com/o/r#7 <gh pr view>
+touched github.com/o/r#7 <gh pr review --approve>
 acted State github.com/o/r#7
 =====
 gh pr checks https://github.com/o/r/pull/7 && gh pr comment https://github.com/o/r/pull/7 --body "ok"
 -----
 
 >>>>>
-# wrong: the merge, review or comment should be the reason
-touched github.com/o/r#7 <gh pr checks>
+touched github.com/o/r#7 <gh pr comment>
 said github.com/o/r#7 title=None text="ok"
 =====
 command git push
@@ -589,8 +585,7 @@ nothing
 =====
 if gh pr checks https://github.com/o/r/pull/7; then gh pr merge https://github.com/o/r/pull/7 --squash; fi
 >>>>>
-# wrong: the merge, review or comment should be the reason
-touched github.com/o/r#7 <gh pr checks>
+touched github.com/o/r#7 <gh pr merge>
 touched github.com/o/r#99 <gh pr checks>
 acted State github.com/o/r#7
 =====

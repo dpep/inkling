@@ -1461,6 +1461,9 @@ pull request named by a bare number](#not-built-and-what-would-change-that).
   `rm recall.db*` is the fix for a damaged one, and read errors say so.
 - The same action on the same thing by the same session within an hour is one
   row, so a `gh pr view` loop doesn't fill the log.
+- A command line that names one pull request twice did the weightier thing:
+  `if gh pr checks <url>; then gh pr merge <url>; fi` merged it. Merge, then a
+  review, a comment, ready, edit, open, push, and last a view or checks.
 - A session's text is kept to its first 64 KiB. Indexing a pasted 8 MB log
   holds the write lock for about a second, long enough to starve every other
   writer.

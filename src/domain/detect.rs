@@ -228,6 +228,21 @@ impl Why {
             Why::ChatPost => crate::domain::slack::POST_METHOD,
         }
     }
+
+    /// How much it says about what the session did: of two reasons for one
+    /// reference, the weightier is the one kept.
+    fn weight(self) -> u8 {
+        match self {
+            Why::View | Why::Checks | Why::Issue | Why::Browse => 0,
+            Why::Push => 1,
+            Why::Create => 2,
+            Why::Edit => 3,
+            Why::Ready => 4,
+            Why::Comment | Why::IssueComment | Why::SlackSend | Why::ChatPost => 5,
+            Why::Reviewed | Why::RequestChanges | Why::Approve => 6,
+            Why::Merge => 7,
+        }
+    }
 }
 
 /// Commands whose text or output names a pull request the caller is working
@@ -297,10 +312,16 @@ pub fn worth_reading(command: &str) -> bool {
 pub fn touched(command: &str, output: &str, hosts: &[String]) -> Vec<(Reference, Why)> {
     let output = capped(output);
     let mut found: Vec<(Reference, Why)> = Vec::new();
-    let mut add = |reference: Reference, why: Why| {
-        if found.len() < MAX_REFERENCES && !found.iter().any(|(seen, _)| *seen == reference) {
-            found.push((reference, why));
-        }
+    // Named twice, a reference keeps the weightier reason: a line that checks
+    // and then merges merged.
+    let mut add = |reference: Reference, why: Why| match found
+        .iter()
+        .position(|(seen, _)| *seen == reference)
+    {
+        Some(at) if why.weight() > found[at].1.weight() => found[at].1 = why,
+        Some(_) => {}
+        None if found.len() < MAX_REFERENCES => found.push((reference, why)),
+        None => {}
     };
 
     let ran: Vec<(Why, Vec<Word>)> = PULL_COMMANDS
@@ -1517,6 +1538,24 @@ mod touched_tests {
             .len(),
             1
         );
+    }
+
+    #[test]
+    fn named_twice_it_keeps_the_weightier_reason_whichever_came_first() {
+        let url = "https://github.com/dpep/inkling/pull/7";
+        for (command, expected) in [
+            (format!("gh pr view {url}; gh pr merge {url}"), Why::Merge),
+            (format!("gh pr merge {url}; gh pr view {url}"), Why::Merge),
+            (
+                format!("gh pr comment {url} -b x && gh pr review {url} -a"),
+                Why::Approve,
+            ),
+            (format!("gh pr edit {url} && gh pr ready {url}"), Why::Ready),
+        ] {
+            let found = touched(&command, "", &hosts());
+            let pr = Reference::pull_request("github.com", "dpep", "inkling", 7);
+            assert_eq!(found, [(pr, expected)], "{command}");
+        }
     }
 
     #[test]
