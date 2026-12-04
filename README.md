@@ -421,7 +421,8 @@ ordered by when something last happened, not when Inkling read it, and stop at
 
 If nothing matches, it prints nothing (`[]` with `--json`) and exits 0; an index that is still empty
 says so on stderr. With `--since`, `--mine` means what your sessions did in that window. `inkling
-status` shows how much the index holds.
+status` shows how much the index holds, when it was last written, and why it can't be written if
+it can't.
 
 The CLI only narrows by time, person and words. Deciding what is relevant is up
 to whoever asks; the plugin's skill teaches Claude to search wide and judge for

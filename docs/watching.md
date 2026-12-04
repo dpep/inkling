@@ -1428,8 +1428,21 @@ number](#not-built-and-what-would-change-that).
   changed is the only reason an item row is rewritten.
 - `--who`, like `--mine`, is bounded by `--since` and `--until`: involved in
   that window.
-- `PRAGMA user_version` is checked as `watches.json`'s version is. A newer file
-  is left alone.
+- `PRAGMA user_version` counts the steps of a migration ladder. A write
+  applies the missing steps inside its `BEGIN IMMEDIATE`, re-reading the
+  version under the lock, so two processes never both migrate. A file newer
+  than the build is left alone, as `watches.json` is.
+- Reads open the file read-only, so they never create, convert or migrate it;
+  a file no Inkling has written reads as an empty index. In a directory nobody
+  can write, where WAL has no `-shm` to create, a read opens it immutable.
+- A write that fails is only logged, so `inkling status` probes for one: a
+  write rolled back, which a read-only file, a dropped table or a full disk
+  refuses. It also says when the index was last written, which is how a hook
+  that stopped running shows.
+- `recall.db` sits beside the watch store in use, as the server's files do, so
+  a scratch `--watches` never writes into the live index.
+- The file is disposable: it holds only what Inkling has already seen, so
+  `rm recall.db*` is the fix for a damaged one, and read errors say so.
 - The same action on the same thing by the same session within an hour is one
   row, so a `gh pr view` loop doesn't fill the log.
 - A session's text is kept to its first 64 KiB. Indexing a pasted 8 MB log
