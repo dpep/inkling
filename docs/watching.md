@@ -1423,7 +1423,16 @@ number](#not-built-and-what-would-change-that).
 - The same action on the same thing by the same session within an hour is one
   row, so a `gh pr view` loop doesn't fill the log.
 - `--mine` means a session did or wrote something on it. It does not mean
-  watched it, because nearly everything is watched.
+  watched it, because nearly everything is watched. With `--since` or
+  `--until`, it means the session did it within that window: "what were we
+  working on yesterday" is what we did yesterday.
+- Activity is what happened, not when a watch was last read. A pull request
+  the server polls every minute while nothing moves didn't happen yesterday.
+  An item counts in a window if it was first seen there or has a log row
+  there, and results without words come newest activity first.
+- The hook seeds an item's title from `gh pr create --title`, so a pull
+  request it opened has a name before the first reading. A reading's title
+  always wins.
 - There is no backfill. The index starts empty the day it ships.
 
 ## Not built, and what would change that

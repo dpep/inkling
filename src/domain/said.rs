@@ -49,6 +49,9 @@ const WRITES: [Write; 4] = [
 pub struct Said {
     pub reference: Reference,
     pub verb: &'static str,
+    /// The title it was given, when the command gave one.
+    pub title: Option<String>,
+    /// Everything it wrote, title included.
     pub text: String,
 }
 
@@ -66,9 +69,10 @@ pub fn said(command: &str, output: &str, hosts: &[String]) -> Vec<Said> {
         let words = words(&command[at + write.verb.len()..]);
         let title = value(&words, write.title);
         let body = value(&words, write.body);
-        let text = match (title, body) {
+        let text = match (&title, body) {
             (Some(title), Some(body)) => format!("{title}\n\n{body}"),
-            (Some(text), None) | (None, Some(text)) => text,
+            (Some(text), None) => text.clone(),
+            (None, Some(text)) => text,
             (None, None) => continue,
         };
         if text.trim().is_empty() {
@@ -80,6 +84,9 @@ pub fn said(command: &str, output: &str, hosts: &[String]) -> Vec<Said> {
         found.push(Said {
             reference,
             verb: write.verb,
+            title: title
+                .map(|t| t.trim().to_string())
+                .filter(|t| !t.is_empty()),
             text: text.trim().to_string(),
         });
     }
@@ -314,6 +321,7 @@ mod tests {
             vec![Said {
                 reference: pr(12),
                 verb: "gh pr create",
+                title: Some("Recall: a local index".into()),
                 text: "Recall: a local index\n\nWhat it does".into(),
             }]
         );

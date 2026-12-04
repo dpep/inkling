@@ -10,6 +10,9 @@
   `--json` or `--ndjson` for scripts. No new upstream reads, and no one else's prose is stored.
   The index is `recall.db` beside `watches.json`, moved with `--recall`. It starts empty and fills
   as readings and the `post-tool` hook run.
+- **`inkling status` shows the recall index**: items, what sessions wrote, since when, size.
+- **Works behind a TLS-intercepting proxy.** GitHub requests trust the OS's certificate store
+  (and `SSL_CERT_FILE`), as `gh` does, instead of only ureq's built-in Mozilla roots.
 
 ## 0.4.2 — 2026-11-20
 

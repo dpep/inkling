@@ -45,6 +45,14 @@ impl GitHubProvider {
         let response = ureq::post(&self.api_url)
             .config()
             .timeout_global(Some(self.timeout))
+            // The OS's trust store, as `gh` uses: a proxy that re-terminates
+            // TLS (a corporate one, a sandbox's) installs its CA there, and
+            // ureq's built-in Mozilla roots would refuse every request.
+            .tls_config(
+                ureq::tls::TlsConfig::builder()
+                    .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                    .build(),
+            )
             .build()
             .header("Authorization", &format!("Bearer {}", self.token.expose()))
             .header("User-Agent", "inkling")

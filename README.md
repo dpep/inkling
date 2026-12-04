@@ -416,7 +416,8 @@ time. Each result gives:
 - who was involved;
 - up to three excerpts, with the match in `[brackets]`.
 
-If nothing matches, it prints nothing and exits 0.
+If nothing matches, it prints nothing and exits 0. With `--since`, `--mine` means what your
+sessions did in that window. `inkling status` shows how much the index holds.
 
 The CLI only narrows by time, person and words. Deciding what is relevant is up
 to whoever asks; the plugin's skill teaches Claude to search wide and judge for
