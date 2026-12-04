@@ -1992,12 +1992,7 @@ fn post_tool(input: &HookInput, config: &Config, common: &Common) -> Result<(), 
     let updated = watches.update(clock.now(), |file| {
         let mut fresh = Vec::new();
         for (reference, why) in &touched {
-            let known = file
-                .watches
-                .get(&reference.key())
-                .is_some_and(|watch| watch.owners.contains(&owner));
-            file.watch(reference, &owner, deadline, clock.now());
-            if !known {
+            if file.watch(reference, &owner, deadline, clock.now()) {
                 fresh.push((reference.clone(), *why));
             }
         }
@@ -2032,13 +2027,9 @@ fn post_tool(input: &HookInput, config: &Config, common: &Common) -> Result<(), 
             .update(clock.now(), |file| {
                 let mut new = Vec::new();
                 for (reference, head) in &found {
-                    let known = file
-                        .watches
-                        .get(&reference.key())
-                        .is_some_and(|watch| watch.owners.contains(&owner));
-                    file.watch(reference, &owner, deadline, clock.now());
+                    let fresh = file.watch(reference, &owner, deadline, clock.now());
                     file.remember_head(reference, head.clone());
-                    if !known {
+                    if fresh {
                         new.push((reference.clone(), detect::Why::Push));
                     }
                 }

@@ -292,13 +292,15 @@ impl Watches {
     /// The furthest deadline wins, so one session's two-hour interest can't
     /// cut another session's day short. Registering interest also makes the
     /// owner a reader, which is what gives it a stream to be told about.
+    ///
+    /// Whether `owner` is new to the watch.
     pub fn watch(
         &mut self,
         reference: &Reference,
         owner: &str,
         deadline: DateTime<Utc>,
         now: DateTime<Utc>,
-    ) {
+    ) -> bool {
         // A sign of life, but not a way back from having ended: only `attach`
         // is, since only it gives `detach` an address to take away again.
         self.meet(owner, now);
@@ -322,8 +324,8 @@ impl Watches {
             entry.reference = reference.clone();
         }
         entry.deadline = entry.deadline.max(deadline);
-        entry.owners.insert(owner.to_string());
         entry.stirred_at = Some(now);
+        entry.owners.insert(owner.to_string())
     }
 
     /// `owner`'s live watches on pull requests whose head is `branch` of
@@ -1411,6 +1413,14 @@ mod tests {
 
     fn watching(state: State) -> Watches {
         watched_by(&["s-1"], state)
+    }
+
+    #[test]
+    fn watching_says_whether_the_owner_is_new_to_it() {
+        let mut watches = Watches::default();
+        assert!(watches.watch(&pr(3), "s-1", forever(), now()));
+        assert!(!watches.watch(&pr(3), "s-1", forever(), now()));
+        assert!(watches.watch(&pr(3), "s-2", forever(), now()));
     }
 
     #[test]
