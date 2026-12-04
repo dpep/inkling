@@ -26,7 +26,7 @@ use std::time::Duration;
 /// a step that has shipped. A file stamped newer than this build knows is left
 /// alone, as `watches.json` is (docs/watching.md, "An older build meets a newer
 /// store").
-const MIGRATIONS: &[&str] = &[SCHEMA];
+const MIGRATIONS: &[&str] = &[SCHEMA, NAMES];
 
 /// Long enough for the server and a hook to take turns; short enough that a
 /// hook stuck behind a writer gives up before anyone notices.
@@ -62,6 +62,13 @@ CREATE INDEX log_at ON log (at);
 CREATE VIRTUAL TABLE search USING fts5 (
     key UNINDEXED, log UNINDEXED, body, tokenize = 'trigram'
 );
+";
+
+/// Each column named for what it holds: an item's upstream is its source, and
+/// what makes a `log` row unique is where it came from.
+const NAMES: &str = "
+ALTER TABLE items RENAME COLUMN kind TO source;
+ALTER TABLE log RENAME COLUMN source TO origin;
 ";
 
 /// The most of a session's text kept: more than any description needs, and
@@ -195,7 +202,7 @@ impl Recall {
                         (false, _, _) => "reviewed",
                     };
                     tx.execute(
-                        "INSERT OR IGNORE INTO log (key, at, kind, actor, what, source)
+                        "INSERT OR IGNORE INTO log (key, at, kind, actor, what, origin)
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                         params![
                             reference.key(),
@@ -211,7 +218,7 @@ impl Recall {
                     for (ts, user) in replies {
                         let by = sighting.by.names.get(user).unwrap_or(user);
                         tx.execute(
-                            "INSERT OR IGNORE INTO log (key, at, kind, actor, what, source)
+                            "INSERT OR IGNORE INTO log (key, at, kind, actor, what, origin)
                              VALUES (?1, ?2, ?3, ?4, 'replied', ?5)",
                             params![
                                 reference.key(),
@@ -360,7 +367,10 @@ impl Recall {
             .sum();
         Ok(Some(Summary {
             items: count("SELECT count(*) FROM items")?,
-            written: count("SELECT count(*) FROM log WHERE kind = 'said'")?,
+            written: count(&format!(
+                "SELECT count(*) FROM log WHERE kind = '{}'",
+                kind::SAID
+            ))?,
             since,
             last_written,
             bytes,
@@ -524,7 +534,7 @@ fn upsert(
         })
         .optional()?;
     tx.execute(
-        "INSERT INTO items (key, kind, url, title, state, first_seen, last_seen)
+        "INSERT INTO items (key, source, url, title, state, first_seen, last_seen)
          VALUES (?1, ?2, ?3, coalesce(?4, ''), coalesce(?5, ''), ?6, ?6)
          ON CONFLICT (key) DO UPDATE SET
              title = coalesce(?4, title),
@@ -687,7 +697,7 @@ fn search(connection: &Connection, query: &Query) -> rusqlite::Result<Vec<Hit>> 
     // today whose last comment is a year old didn't happen today. Only
     // something with no history at all falls back to when it was first seen.
     let mut sql = String::from(
-        "SELECT key, kind, url, title, state, first_seen,
+        "SELECT key, source, url, title, state, first_seen,
                 coalesce((SELECT max(at) FROM log WHERE log.key = items.key), first_seen)
          FROM items WHERE 1",
     );
@@ -698,7 +708,7 @@ fn search(connection: &Connection, query: &Query) -> rusqlite::Result<Vec<Hit>> 
         format!("?{}", args.len())
     };
     if let Some(source) = &query.source {
-        sql.push_str(&format!(" AND kind = {}", bind(source.clone())));
+        sql.push_str(&format!(" AND source = {}", bind(source.clone())));
     }
     // Rows a time window keeps: the empty string when there is no window.
     let mut within = String::new();
@@ -719,7 +729,8 @@ fn search(connection: &Connection, query: &Query) -> rusqlite::Result<Vec<Hit>> 
         sql.push_str(&format!(
             " AND EXISTS (SELECT 1 FROM log WHERE log.key = items.key{within}
                           AND (actor LIKE {pattern} ESCAPE '\\'
-                               OR (kind = 'event' AND text LIKE {pattern} ESCAPE '\\')))"
+                               OR (kind = '{event}' AND text LIKE {pattern} ESCAPE '\\')))",
+            event = kind::EVENT,
         ));
     }
     // "What were we working on yesterday" means what a session did
@@ -1707,13 +1718,13 @@ mod tests {
     fn an_older_file_climbs_the_ladder_and_keeps_its_rows() {
         let (_dir, recall) = scratch();
         recall.readings(Utc::now(), &[(pr(1), sighting("One", State::Open))], &[]);
-        let ladder = [SCHEMA, "ALTER TABLE log ADD COLUMN extra TEXT"];
+        let ladder = [MIGRATIONS, &["ALTER TABLE log ADD COLUMN extra TEXT"]].concat();
         let mut connection = Connection::open(recall.path()).unwrap();
         migrate(&mut connection, &ladder).unwrap();
         let version: i64 = connection
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 2);
+        assert_eq!(version, ladder.len() as i64);
         connection
             .execute(
                 "INSERT INTO log (key, at, kind, extra) VALUES ('k', 't', 'did', 'x')",
@@ -1727,7 +1738,7 @@ mod tests {
         // Run again, and by a build that stops short: nothing to do, and no
         // step runs twice.
         migrate(&mut connection, &ladder).unwrap();
-        let error = migrate(&mut connection, &ladder[..1]).unwrap_err();
+        let error = migrate(&mut connection, MIGRATIONS).unwrap_err();
         assert!(error.contains("newer version"), "{error}");
     }
 
@@ -1750,6 +1761,51 @@ mod tests {
         assert_eq!(recall.summary().unwrap().unwrap().unwritable, None);
         recall.readings(Utc::now(), &[(pr(2), sighting("Two", State::Open))], &[]);
         assert_eq!(recall.search(&query(&[])).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_first_version_file_is_renamed_and_keeps_its_rows() {
+        let (_dir, recall) = scratch();
+        let mut v1 = Connection::open(recall.path()).unwrap();
+        migrate(&mut v1, &MIGRATIONS[..1]).unwrap();
+        v1.execute_batch(
+            "INSERT INTO items (key, kind, title, first_seen, last_seen)
+                 VALUES ('github.com/dpep/inkling#1', 'github', 'Old row', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z');
+             INSERT INTO log (key, at, kind, actor, what, source)
+                 VALUES ('github.com/dpep/inkling#1', '2026-12-01T00:00:00Z', 'remark', '@sarah', 'commented', 'github.com/dpep/inkling#1#IC_1');
+             INSERT INTO search (key, log, body) VALUES ('github.com/dpep/inkling#1', NULL, 'Old row');",
+        )
+        .unwrap();
+        drop(v1);
+        // The first write migrates; the old remark is still deduplicated by
+        // where it came from.
+        let mut read = sighting("Old row", State::Open);
+        read.discussion = Some(Discussion {
+            remarks: vec![Remark {
+                id: "IC_1".into(),
+                at: "2026-12-01T00:00:00Z".parse().unwrap(),
+                by: "@sarah".into(),
+                lines: 0,
+                body: true,
+                approval: false,
+            }],
+            total: 1,
+            complete_after: None,
+        });
+        recall.readings(Utc::now(), &[(pr(1), read)], &[]);
+        let hits = recall
+            .search(&Query {
+                source: Some("github".into()),
+                who: Some("sarah".into()),
+                ..query(&["old"])
+            })
+            .unwrap();
+        assert_eq!(keys(&hits), vec!["github.com/dpep/inkling#1"]);
+        let rows: i64 = Connection::open(recall.path())
+            .unwrap()
+            .query_row("SELECT count(*) FROM log", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(rows, 1);
     }
 
     #[test]
