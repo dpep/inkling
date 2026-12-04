@@ -162,3 +162,37 @@ the session's own words.
 
 **Revisit when** a recall that should have found something didn't, because the
 words were only in something the session read.
+
+## Quadratic re-lexing in `detect::run`
+
+**Accepted, 2026-12-03.** Pathological command lines take 1–5s per
+`post-tool` call: 12KB or more of unclosed or nested `$(` / `$((`, or
+`"$(cat <<E"` repeated. Each unclosed substitution is a command that runs to
+the end of the line, and `run()` re-lexes every one of them for each verb it
+checks (about 18), so the cost grows with the square of the line.
+
+It stays because nobody pays it. The hook runs async, so a slow call delays
+no turn, and agents don't write these shapes.
+
+**Revisit when** a real command shows up slow in the logs. The fix is to lex
+each line once in `run()` and cache its commands and words for every verb.
+
+## Declined for 0.5.0
+
+Each was raised in review and judged not worth its cost yet.
+
+- **A pull request numbered after flags** (`gh pr merge --squash 7 -R o/r`).
+  Telling `7` from a flag's value needs a complete table of every `gh pr`
+  verb's flags and which take values, and that table drifts with each gh
+  release. A gap in it watches the wrong pull request, which is worse than
+  watching none. The number-first form covers how agents write it.
+- **Redacting an invalid `config set` value from the TOML error.** The error
+  goes only to the person who just typed the value, at their own terminal, and
+  the config is meant to name the command or variable that yields a token,
+  not hold the token.
+- **A structured `by` on `Event`.** Who caused a transition lives in the `to`
+  text (`merged by @dpep`). Splitting it out changes event wording and the
+  store, so it belongs with the next change to event wording, not on its own.
+- **Moving the hook out of `main.rs` into `src/hook.rs`.** A pure move with no
+  behaviour change, and it conflicts with every fix in flight on the hook. Do
+  it in a quiet window, as its own commit.
