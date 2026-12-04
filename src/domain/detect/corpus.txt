@@ -814,8 +814,8 @@ touched github.com/o/r#7 <gh pr view>
 =====
 gh pr merge 7 -R o/r --auto
 >>>>>
-touched github.com/o/r#7 <gh pr merge>
-touched github.com/o/r#99 <gh pr merge>
+touched github.com/o/r#7 <gh pr merge --auto>
+touched github.com/o/r#99 <gh pr merge --auto>
 =====
 for p in 1 2; do gh pr view https://github.com/o/r/pull/7; done
 >>>>>
@@ -1388,3 +1388,36 @@ bash -c "sh -c 'gh pr comment https://github.com/o/r/pull/5 --body \"hi there\"'
 >>>>>
 touched github.com/o/r#5 <gh pr comment>
 said github.com/o/r#5 title=None text="hi there"
+=====
+gh pr merge https://github.com/o/r/pull/5 --auto --squash
+-----
+
+>>>>>
+touched github.com/o/r#5 <gh pr merge --auto>
+=====
+gh pr merge 5 -R o/r --disable-auto
+-----
+
+>>>>>
+touched github.com/o/r#5 <gh pr merge --disable-auto>
+=====
+gh pr ready https://github.com/o/r/pull/5 --undo
+-----
+
+>>>>>
+touched github.com/o/r#5 <gh pr ready --undo>
+acted State github.com/o/r#5
+=====
+gh pr checks https://github.com/o/r/pull/5 && gh pr merge https://github.com/o/r/pull/5 --auto
+-----
+
+>>>>>
+touched github.com/o/r#5 <gh pr merge --auto>
+=====
+gh pr ready https://github.com/o/r/pull/5 && gh pr merge https://github.com/o/r/pull/5 --squash
+-----
+
+>>>>>
+touched github.com/o/r#5 <gh pr merge>
+acted State github.com/o/r#5
+acted State github.com/o/r#5

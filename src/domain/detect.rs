@@ -192,7 +192,12 @@ pub enum Why {
     View,
     Checks,
     Ready,
+    /// `gh pr ready --undo`: back to a draft.
+    Draft,
     Merge,
+    /// `gh pr merge --auto`: the merge happens later, unseen.
+    AutoMerge,
+    DisableAuto,
     Edit,
     Comment,
     Approve,
@@ -214,7 +219,10 @@ impl Why {
             Why::View => "gh pr view",
             Why::Checks => "gh pr checks",
             Why::Ready => "gh pr ready",
+            Why::Draft => "gh pr ready --undo",
             Why::Merge => "gh pr merge",
+            Why::AutoMerge => "gh pr merge --auto",
+            Why::DisableAuto => "gh pr merge --disable-auto",
             Why::Edit => "gh pr edit",
             Why::Comment => "gh pr comment",
             Why::Approve => "gh pr review --approve",
@@ -236,8 +244,8 @@ impl Why {
             Why::View | Why::Checks | Why::Issue | Why::Browse => 0,
             Why::Push => 1,
             Why::Create => 2,
-            Why::Edit => 3,
-            Why::Ready => 4,
+            Why::Edit | Why::AutoMerge | Why::DisableAuto => 3,
+            Why::Ready | Why::Draft => 4,
             Why::Comment | Why::IssueComment | Why::SlackSend | Why::ChatPost => 5,
             Why::Reviewed | Why::RequestChanges | Why::Approve => 6,
             Why::Merge => 7,
@@ -424,11 +432,22 @@ fn is_name(part: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
-/// Why a pull request command is noticed: as its verb is, or for `gh pr
-/// review` the kind of review its arguments, `words`, ask for.
+/// Why a pull request command is noticed: as its verb is, as a flag among its
+/// arguments, `words`, turns it, or for `gh pr review` the kind of review
+/// they ask for.
 fn pull_label(why: Why, words: &[Word]) -> Option<Why> {
-    if why != Why::Reviewed {
-        return Some(why);
+    let given = |flag: &str| {
+        words
+            .iter()
+            .filter_map(Word::literal)
+            .any(|word| word.split_once('=').map_or(word, |(name, _)| name) == flag)
+    };
+    match why {
+        Why::Merge if given("--disable-auto") => return Some(Why::DisableAuto),
+        Why::Merge if given("--auto") => return Some(Why::AutoMerge),
+        Why::Ready if given("--undo") => return Some(Why::Draft),
+        Why::Reviewed => {}
+        _ => return Some(why),
     }
     let mut kinds = REVIEWS.iter().filter(|(flags, _)| {
         words
