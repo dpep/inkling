@@ -1417,7 +1417,17 @@ number](#not-built-and-what-would-change-that).
 
 **Smaller decisions.**
 
-- The file is written `0600`, uses WAL, and has a 250ms busy timeout.
+- The file is written `0600`, uses WAL, and has a 250ms busy timeout. Every
+  write is a `BEGIN IMMEDIATE` transaction. The default, deferred, reads
+  before it writes, and a read can't wait to become a write: it fails at
+  once when another process wrote in between, without waiting out the
+  timeout. A review measured four writers losing 659 of 801 rows that way.
+  The hook and the server collide like that every time a hook lands during a
+  poll.
+- A poll that finds nothing changed writes nothing. A title or state that
+  changed is the only reason an item row is rewritten.
+- `--who`, like `--mine`, is bounded by `--since` and `--until`: involved in
+  that window.
 - `PRAGMA user_version` is checked as `watches.json`'s version is. A newer file
   is left alone.
 - The same action on the same thing by the same session within an hour is one
