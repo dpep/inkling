@@ -916,25 +916,28 @@ fn search(connection: &Connection, query: &Query) -> rusqlite::Result<Vec<Hit>> 
     });
     hits.truncate(query.limit);
 
+    // With --session, what a hit says was done is what that session did.
+    let session = query.session.as_deref();
     let mut out = Vec::with_capacity(hits.len());
     for (_, mut hit) in hits {
+        let key = hit.reference.as_str();
         hit.people = column(
             connection,
             "SELECT actor FROM log WHERE key = ?1 AND actor IS NOT NULL
              GROUP BY actor ORDER BY max(at) DESC LIMIT ?2",
-            &hit.reference,
+            params![key, NAMED as i64],
         )?;
         hit.did = column(
             connection,
-            "SELECT what FROM log WHERE key = ?1 AND session IS NOT NULL
+            "SELECT what FROM log WHERE key = ?1 AND session = coalesce(?3, session)
              GROUP BY what ORDER BY min(at) LIMIT ?2",
-            &hit.reference,
+            params![key, NAMED as i64, session],
         )?;
         hit.sessions = column(
             connection,
-            "SELECT session FROM log WHERE key = ?1 AND session IS NOT NULL
+            "SELECT session FROM log WHERE key = ?1 AND session = coalesce(?3, session)
              GROUP BY session ORDER BY max(at) DESC LIMIT ?2",
-            &hit.reference,
+            params![key, NAMED as i64, session],
         )?;
         out.push(hit);
     }
@@ -953,11 +956,13 @@ fn like(text: &str) -> String {
     out
 }
 
-fn column(connection: &Connection, sql: &str, key: &str) -> rusqlite::Result<Vec<String>> {
+fn column(
+    connection: &Connection,
+    sql: &str,
+    params: impl rusqlite::Params,
+) -> rusqlite::Result<Vec<String>> {
     let mut statement = connection.prepare_cached(sql)?;
-    let rows = statement.query_map(params![key, NAMED as i64], |row| {
-        text(row, 0).map(Option::unwrap_or_default)
-    })?;
+    let rows = statement.query_map(params, |row| text(row, 0).map(Option::unwrap_or_default))?;
     rows.collect()
 }
 
@@ -1385,6 +1390,33 @@ mod tests {
             })
             .unwrap();
         assert_eq!(by_prefix.len(), 1);
+    }
+
+    #[test]
+    fn a_session_filter_shows_only_what_that_session_did() {
+        let (_dir, recall) = scratch();
+        let did = |session: &str, action: &str| {
+            recall.notes(
+                Utc::now(),
+                session,
+                &[Note::Did {
+                    reference: pr(1),
+                    action: action.into(),
+                }],
+            );
+        };
+        did("sessAAAA-1", "commented");
+        did("sessBBBB-2", "merged");
+        let hits = recall
+            .search(&Query {
+                session: Some("sessAAAA".into()),
+                ..query(&[])
+            })
+            .unwrap();
+        assert_eq!(hits[0].did, vec!["commented"]);
+        assert_eq!(hits[0].sessions, vec!["sessAAAA-1"]);
+        let all = recall.search(&query(&[])).unwrap();
+        assert_eq!(all[0].did, vec!["commented", "merged"]);
     }
 
     #[test]
