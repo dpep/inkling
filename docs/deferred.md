@@ -22,6 +22,18 @@ message or channel is something to watch ([watching.md](watching.md#slack-messag
 That is a different product, and it crosses [Observe, never
 act](watching.md#observe-never-act) — argue it there first.
 
+## Kept: Slack and Jira watching, despite zero local use
+
+**Decided 2026-12-04.** A pruning review found no Slack or Jira reads and no
+`acli` or Slack-send hook matches in thirteen days of one machine's logs, and
+Slack is the largest source of upkeep (about 2.4k lines). Both stay: they are
+used regularly on another machine, which these logs can't see. Local logs
+are one machine's view; a zero there proves nothing about the others.
+
+**Revisit when** the per-command `ran` log line (and the per-tick
+`slack=`/`jira=` read counts) show no use on every machine that runs
+Inkling for a month.
+
 ## Tuning how often a watch is read
 
 **Placeholder, 2026-09-20.** A watch is read at 1/24 of how long it has been
