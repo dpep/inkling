@@ -1889,6 +1889,7 @@ fn post_tool(input: &HookInput, config: &Config, common: &Common) -> Result<(), 
     let (touched, pushed, receipts) = noticed(input, config);
     let recall = recall_store(common);
     recall.notes(
+        Utc::now(),
         &input.session_id,
         &captured(input, config, &touched, &receipts),
     );
@@ -1970,7 +1971,7 @@ fn post_tool(input: &HookInput, config: &Config, common: &Common) -> Result<(), 
             action: "pushed".into(),
         })
         .collect();
-    recall.notes(&input.session_id, &pushes);
+    recall.notes(Utc::now(), &input.session_id, &pushes);
 
     // Only what is new. The same command run in a loop refreshes a deadline
     // and says nothing, or the log becomes the loop.

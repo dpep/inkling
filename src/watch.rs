@@ -252,7 +252,7 @@ impl Poller<'_> {
         })?;
         // After the store's lock is let go: recall waits on nobody.
         if let Some(recall) = self.recall {
-            recall.readings(&read, &events);
+            recall.readings(read_at, &read, &events);
         }
         polled.events.extend(events);
         polled.sightings.extend(read);

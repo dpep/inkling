@@ -159,11 +159,15 @@ impl Recall {
     /// What one poll read: every reference's title and standing, baselines
     /// included — a first reading tells nothing but is still worth finding —
     /// plus who commented when and the transitions it produced.
-    pub fn readings(&self, sightings: &[(Reference, Sighting)], events: &[Event]) {
+    pub fn readings(
+        &self,
+        at: DateTime<Utc>,
+        sightings: &[(Reference, Sighting)],
+        events: &[Event],
+    ) {
         if sightings.is_empty() && events.is_empty() {
             return;
         }
-        let at = Utc::now();
         self.write("readings", |tx| {
             for (reference, sighting) in sightings {
                 upsert(
@@ -234,12 +238,11 @@ impl Recall {
         });
     }
 
-    /// What the hook saw `session` do.
-    pub fn notes(&self, session: &str, notes: &[Note]) {
+    /// What the hook saw `session` do at `at`.
+    pub fn notes(&self, at: DateTime<Utc>, session: &str, notes: &[Note]) {
         if notes.is_empty() {
             return;
         }
-        let at = Utc::now();
         self.write("notes", |tx| {
             for note in notes {
                 let (reference, action, title, text, kind) = match note {
@@ -854,6 +857,10 @@ mod tests {
         }
     }
 
+    fn ago(hours: i64) -> DateTime<Utc> {
+        Utc::now() - chrono::TimeDelta::hours(hours)
+    }
+
     fn query(words: &[&str]) -> Query {
         Query {
             words: words.iter().map(|w| w.to_string()).collect(),
@@ -887,7 +894,7 @@ mod tests {
     fn the_index_is_private_to_its_owner() {
         use std::os::unix::fs::PermissionsExt;
         let (_dir, recall) = scratch();
-        recall.readings(&[(pr(1), sighting("One", State::Open))], &[]);
+        recall.readings(Utc::now(), &[(pr(1), sighting("One", State::Open))], &[]);
         let mode = std::fs::metadata(recall.path())
             .unwrap()
             .permissions()
@@ -899,6 +906,7 @@ mod tests {
     fn a_baseline_reading_makes_its_title_findable() {
         let (_dir, recall) = scratch();
         recall.readings(
+            Utc::now(),
             &[
                 (
                     pr(1),
@@ -925,6 +933,7 @@ mod tests {
     fn partial_words_and_repository_names_match() {
         let (_dir, recall) = scratch();
         recall.readings(
+            Utc::now(),
             &[(
                 pr(1),
                 sighting("Rewrite the web services client", State::Open),
@@ -940,7 +949,11 @@ mod tests {
     #[test]
     fn a_word_too_short_for_the_index_still_matches() {
         let (_dir, recall) = scratch();
-        recall.readings(&[(pr(1), sighting("Speed up CI on arm", State::Open))], &[]);
+        recall.readings(
+            Utc::now(),
+            &[(pr(1), sighting("Speed up CI on arm", State::Open))],
+            &[],
+        );
         let hits = recall.search(&query(&["CI"])).unwrap();
         assert_eq!(keys(&hits), vec!["github.com/dpep/inkling#1"]);
         assert_eq!(
@@ -952,8 +965,12 @@ mod tests {
     #[test]
     fn a_retitled_item_is_found_by_its_new_title_only() {
         let (_dir, recall) = scratch();
-        recall.readings(&[(pr(1), sighting("WIP", State::Draft))], &[]);
-        recall.readings(&[(pr(1), sighting("Recall index", State::Open))], &[]);
+        recall.readings(Utc::now(), &[(pr(1), sighting("WIP", State::Draft))], &[]);
+        recall.readings(
+            Utc::now(),
+            &[(pr(1), sighting("Recall index", State::Open))],
+            &[],
+        );
         assert_eq!(recall.search(&query(&["WIP"])).unwrap().len(), 0);
         let hits = recall.search(&query(&["recall"])).unwrap();
         assert_eq!(hits.len(), 1);
@@ -964,6 +981,7 @@ mod tests {
     fn what_a_session_wrote_is_findable_and_marks_it_as_ours() {
         let (_dir, recall) = scratch();
         recall.readings(
+            Utc::now(),
             &[
                 (pr(1), sighting("Recall", State::Open)),
                 (pr(2), sighting("Other", State::Open)),
@@ -971,6 +989,7 @@ mod tests {
             &[],
         );
         recall.notes(
+            Utc::now(),
             "session-abc",
             &[
                 Note::Did {
@@ -1019,6 +1038,7 @@ mod tests {
     fn what_the_session_called_it_is_its_title_until_a_reading_lands() {
         let (_dir, recall) = scratch();
         recall.notes(
+            Utc::now(),
             "s",
             &[Note::Said {
                 reference: pr(9),
@@ -1029,7 +1049,11 @@ mod tests {
         );
         let hits = recall.search(&query(&["index"])).unwrap();
         assert_eq!(hits[0].title, "Recall: a local index");
-        recall.readings(&[(pr(9), sighting("Recall: renamed", State::Open))], &[]);
+        recall.readings(
+            Utc::now(),
+            &[(pr(9), sighting("Recall: renamed", State::Open))],
+            &[],
+        );
         let hits = recall.search(&query(&[])).unwrap();
         assert_eq!(hits[0].title, "Recall: renamed");
         assert_eq!(hits[0].state, "open");
@@ -1038,13 +1062,11 @@ mod tests {
     #[test]
     fn being_read_again_is_not_activity() {
         let (_dir, recall) = scratch();
-        recall.readings(&[(pr(1), sighting("Quiet", State::Open))], &[]);
-        std::thread::sleep(Duration::from_millis(1100));
-        recall.readings(&[(pr(2), sighting("Newer", State::Open))], &[]);
-        std::thread::sleep(Duration::from_millis(1100));
-        let window = Utc::now();
+        recall.readings(ago(2), &[(pr(1), sighting("Quiet", State::Open))], &[]);
+        recall.readings(ago(1), &[(pr(2), sighting("Newer", State::Open))], &[]);
+        let window = Utc::now() - chrono::TimeDelta::minutes(30);
         // Polled again later, nothing moved.
-        recall.readings(&[(pr(1), sighting("Quiet", State::Open))], &[]);
+        recall.readings(Utc::now(), &[(pr(1), sighting("Quiet", State::Open))], &[]);
         let hits = recall.search(&query(&[])).unwrap();
         assert_eq!(
             keys(&hits),
@@ -1076,7 +1098,7 @@ mod tests {
             complete_after: None,
         });
         let window = Utc::now() - chrono::TimeDelta::hours(1);
-        recall.readings(&[(pr(1), old)], &[]);
+        recall.readings(Utc::now(), &[(pr(1), old)], &[]);
         let hits = recall.search(&query(&[])).unwrap();
         assert_eq!(hits[0].last_activity, "2024-04-29T10:00:00Z");
         let since = recall
@@ -1092,17 +1114,18 @@ mod tests {
     fn ours_in_a_window_means_done_in_that_window() {
         let (_dir, recall) = scratch();
         recall.notes(
+            ago(1),
             "s",
             &[Note::Did {
                 reference: pr(1),
                 action: "opened".into(),
             }],
         );
-        std::thread::sleep(Duration::from_millis(1100));
-        let window = Utc::now();
+        let window = Utc::now() - chrono::TimeDelta::minutes(30);
         // Something else happened to it since — not by us.
-        recall.readings(&[], &[event(pr(1), "by @alice")]);
+        recall.readings(Utc::now(), &[], &[event(pr(1), "by @alice")]);
         recall.notes(
+            Utc::now(),
             "s",
             &[Note::Did {
                 reference: pr(2),
@@ -1130,8 +1153,9 @@ mod tests {
     fn a_summary_counts_what_the_index_holds() {
         let (_dir, recall) = scratch();
         assert_eq!(recall.summary().unwrap(), None);
-        recall.readings(&[(pr(1), sighting("One", State::Open))], &[]);
+        recall.readings(Utc::now(), &[(pr(1), sighting("One", State::Open))], &[]);
         recall.notes(
+            Utc::now(),
             "s",
             &[Note::Said {
                 reference: pr(1),
@@ -1175,6 +1199,7 @@ mod tests {
                 std::thread::spawn(move || {
                     for i in 0..50 {
                         recall.notes(
+                            Utc::now(),
                             &format!("s{n}"),
                             &[Note::Said {
                                 reference: pr(i),
@@ -1209,15 +1234,23 @@ mod tests {
             "\u{212A}elvin scale"
         );
         let (_dir, recall) = scratch();
-        recall.readings(&[(pr(1), sighting("the kat \u{fc}nd", State::Open))], &[]);
+        recall.readings(
+            Utc::now(),
+            &[(pr(1), sighting("the kat \u{fc}nd", State::Open))],
+            &[],
+        );
         recall.search(&query(&["\u{212A}at"])).unwrap();
     }
 
     #[test]
     fn like_wildcards_in_the_words_are_literal() {
         let (_dir, recall) = scratch();
-        recall.readings(&[(pr(1), sighting("Plain", State::Open))], &[]);
-        recall.readings(&[(pr(2), sighting("100% done", State::Open))], &[]);
+        recall.readings(Utc::now(), &[(pr(1), sighting("Plain", State::Open))], &[]);
+        recall.readings(
+            Utc::now(),
+            &[(pr(2), sighting("100% done", State::Open))],
+            &[],
+        );
         assert_eq!(recall.search(&query(&["_"])).unwrap().len(), 0);
         assert_eq!(
             keys(&recall.search(&query(&["%"])).unwrap()),
@@ -1235,13 +1268,12 @@ mod tests {
     fn a_quiet_poll_writes_nothing() {
         let (_dir, recall) = scratch();
         let read = [(pr(1), sighting("Same", State::Open))];
-        recall.readings(&read, &[]);
+        recall.readings(Utc::now(), &read, &[]);
         let before = std::fs::read(recall.path()).unwrap();
         let wal =
             |p: &Path| std::fs::metadata(format!("{}-wal", p.display())).map_or(0, |m| m.len());
         let wal_before = wal(recall.path());
-        std::thread::sleep(Duration::from_millis(1100));
-        recall.readings(&read, &[]);
+        recall.readings(Utc::now() + chrono::TimeDelta::hours(1), &read, &[]);
         assert_eq!(wal(recall.path()), wal_before, "nothing new in the log");
         assert_eq!(std::fs::read(recall.path()).unwrap(), before);
     }
@@ -1249,10 +1281,13 @@ mod tests {
     #[test]
     fn who_in_a_window_means_involved_in_that_window() {
         let (_dir, recall) = scratch();
-        recall.readings(&[], &[event(pr(1), "by @alice")]);
-        std::thread::sleep(Duration::from_millis(1100));
-        let window = Utc::now();
-        recall.readings(&[], &[event(pr(1), "by @bob")]);
+        let alice = Event {
+            at: ago(1),
+            ..event(pr(1), "by @alice")
+        };
+        recall.readings(ago(1), &[], &[alice]);
+        let window = Utc::now() - chrono::TimeDelta::minutes(30);
+        recall.readings(Utc::now(), &[], &[event(pr(1), "by @bob")]);
         let alice = Query {
             who: Some("alice".into()),
             since: Some(window),
@@ -1268,14 +1303,32 @@ mod tests {
     }
 
     #[test]
+    fn the_same_thing_done_again_after_an_hour_is_logged_again() {
+        let (_dir, recall) = scratch();
+        let viewed = [Note::Did {
+            reference: pr(1),
+            action: "viewed".into(),
+        }];
+        let start = ago(3);
+        for minutes in [0, 59, 61] {
+            recall.notes(start + chrono::TimeDelta::minutes(minutes), "s", &viewed);
+        }
+        let rows: i64 = Connection::open(recall.path())
+            .unwrap()
+            .query_row("SELECT count(*) FROM log", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(rows, 2, "the window runs from the last row logged");
+    }
+
+    #[test]
     fn the_same_thing_done_again_soon_is_logged_once() {
         let (_dir, recall) = scratch();
         let viewed = Note::Did {
             reference: pr(1),
             action: "viewed".into(),
         };
-        recall.notes("s1", &[viewed.clone(), viewed.clone()]);
-        recall.notes("s2", &[viewed]);
+        recall.notes(Utc::now(), "s1", &[viewed.clone(), viewed.clone()]);
+        recall.notes(Utc::now(), "s2", &[viewed]);
         let rows: i64 = Connection::open(recall.path())
             .unwrap()
             .query_row("SELECT count(*) FROM log", [], |row| row.get(0))
@@ -1300,6 +1353,7 @@ mod tests {
             complete_after: None,
         });
         recall.readings(
+            Utc::now(),
             &[
                 (pr(1), talked.clone()),
                 (pr(2), sighting("Quiet", State::Open)),
@@ -1307,7 +1361,7 @@ mod tests {
             &[],
         );
         // Read again: the same comment is logged once.
-        recall.readings(&[(pr(1), talked)], &[]);
+        recall.readings(Utc::now(), &[(pr(1), talked)], &[]);
         let hits = recall
             .search(&Query {
                 who: Some("Sarah".into()),
@@ -1333,7 +1387,7 @@ mod tests {
             after: None,
             audience: Default::default(),
         };
-        recall.readings(&[], &[event]);
+        recall.readings(Utc::now(), &[], &[event]);
         let hits = recall
             .search(&Query {
                 who: Some("@alice".into()),
@@ -1349,7 +1403,7 @@ mod tests {
         let (_dir, recall) = scratch();
         let mut old = sighting("Old", State::Open);
         old.discussion = None;
-        recall.readings(&[(pr(1), old)], &[]);
+        recall.readings(Utc::now(), &[(pr(1), old)], &[]);
         let later = Utc::now() + chrono::TimeDelta::days(1);
         let hits = recall
             .search(&Query {
@@ -1378,9 +1432,8 @@ mod tests {
     #[test]
     fn without_words_the_newest_comes_first_and_the_limit_holds() {
         let (_dir, recall) = scratch();
-        recall.readings(&[(pr(1), sighting("First", State::Open))], &[]);
-        std::thread::sleep(Duration::from_millis(1100));
-        recall.readings(&[(pr(2), sighting("Second", State::Open))], &[]);
+        recall.readings(ago(1), &[(pr(1), sighting("First", State::Open))], &[]);
+        recall.readings(Utc::now(), &[(pr(2), sighting("Second", State::Open))], &[]);
         let hits = recall.search(&query(&[])).unwrap();
         assert_eq!(
             keys(&hits),
@@ -1398,13 +1451,13 @@ mod tests {
     #[test]
     fn a_newer_schema_is_left_alone() {
         let (_dir, recall) = scratch();
-        recall.readings(&[(pr(1), sighting("One", State::Open))], &[]);
+        recall.readings(Utc::now(), &[(pr(1), sighting("One", State::Open))], &[]);
         Connection::open(recall.path())
             .unwrap()
             .execute_batch("PRAGMA user_version = 99")
             .unwrap();
         // Writes drop quietly; reads refuse with a reason.
-        recall.readings(&[(pr(2), sighting("Two", State::Open))], &[]);
+        recall.readings(Utc::now(), &[(pr(2), sighting("Two", State::Open))], &[]);
         let error = recall.search(&query(&[])).unwrap_err();
         assert!(error.contains("newer version"), "{error}");
     }
@@ -1413,6 +1466,7 @@ mod tests {
     fn a_quote_in_the_words_is_not_query_syntax() {
         let (_dir, recall) = scratch();
         recall.readings(
+            Utc::now(),
             &[(pr(1), sighting("Say \"hello\" OR NOT", State::Open))],
             &[],
         );
