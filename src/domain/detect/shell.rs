@@ -549,6 +549,20 @@ fn redirection(chars: &[char], mut at: usize) -> usize {
 /// `$(cat <<'EOF'` at `at`: the heredoc's body, and where its `)` is. `None`
 /// for any other substitution.
 fn cat_heredoc(chars: &[char], at: usize) -> Option<(String, usize)> {
+    // Ruled out before copying the rest of the line, which at every `$(`
+    // would make a line of them quadratic.
+    let blank = |mut i: usize| {
+        while chars.get(i).is_some_and(|c| c.is_whitespace()) {
+            i += 1;
+        }
+        i
+    };
+    let cat = blank(at + 2);
+    if !chars[cat..].starts_with(&['c', 'a', 't'])
+        || !chars[blank(cat + 3)..].starts_with(&['<', '<'])
+    {
+        return None;
+    }
     let rest: String = chars[at..].iter().collect();
     let inner = rest.strip_prefix("$(")?.trim_start();
     let inner = inner.strip_prefix("cat")?.trim_start();
@@ -719,5 +733,17 @@ mod tests {
         assert_eq!(command_starts(&line).last(), Some(&20_000));
         let shells = "bash -c '".repeat(10_000);
         assert!(command_starts(&shells).len() <= MAX_DEPTH + 2);
+    }
+
+    #[test]
+    fn a_line_of_substitutions_is_read_in_linear_time() {
+        // Generous even for a debug build; quadratic took seconds in release.
+        for unit in ["$(a) ", "\"$(a)\" ", "$(cat x) "] {
+            let line = unit.repeat(40_000 / unit.len());
+            let start = std::time::Instant::now();
+            words(&line);
+            let took = start.elapsed();
+            assert!(took.as_millis() < 500, "{unit:?}: {took:?}");
+        }
     }
 }
