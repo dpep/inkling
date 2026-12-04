@@ -106,7 +106,7 @@ expect that much lag.
 `inkling recall` searches a local index of what inkling has already seen:
 
 - titles and states;
-- who commented, reviewed, approved or replied, and when;
+- who commented, reviewed, approved, replied, posted, merged or toggled draft, and when;
 - every transition;
 - what this machine's sessions did with each PR, issue or Slack message:
   opened, pushed, viewed, merged, posted;

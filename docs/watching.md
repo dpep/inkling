@@ -1388,7 +1388,7 @@ never costs a reading, a hook or a push.
 state per reference. `log` is append-only and holds four kinds of row:
 
 - every transition;
-- who commented, reviewed, approved or replied, and when;
+- who commented, reviewed, approved, replied, posted, merged or toggled draft, and when;
 - what a session did: opened, pushed, viewed, merged, commented, reviewed;
 - what a session wrote.
 
@@ -1436,7 +1436,10 @@ pull request named by a bare number](#not-built-and-what-would-change-that).
 - A poll that finds nothing changed writes nothing. A title or state that
   changed is the only reason an item row is rewritten.
 - `--who`, like `--mine`, is bounded by `--since` and `--until`: involved in
-  that window.
+  that window. It matches actors only, never a transition's text, which names
+  a check or an emoji as often as a person. A merge or draft toggle no
+  transition dates is dated no later than the item's latest row, so a first
+  reading of an old pull request doesn't make it recent.
 - `PRAGMA user_version` counts the steps of a migration ladder. A write
   applies the missing steps inside its `BEGIN IMMEDIATE`, re-reading the
   version under the lock, so two processes never both migrate. A file newer

@@ -399,7 +399,7 @@ reading is older than 60s and no server is running.
 ## Recall
 
 Inkling keeps a local index of everything it has already seen. That covers each
-reading's title and state, who commented and when, and every transition. It
+reading's title and state, who commented, posted or merged and when, and every transition. It
 also covers what this machine's sessions did and wrote: the pull requests they
 opened, pushed, reviewed and commented on, with their titles and bodies, and what they
 posted to Slack. Nothing extra is fetched, so it only remembers what it already

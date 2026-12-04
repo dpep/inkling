@@ -3,7 +3,7 @@
 ## Unreleased
 
 - **`inkling recall`** searches a local index of everything Inkling has seen. That covers each
-  reading's title and state, who commented and when, and every transition. It also covers what
+  reading's title and state, who commented, posted or merged and when, and every transition. It also covers what
   this machine's sessions did (opened, pushed, viewed, merged, commented, approved, requested
   changes, reviewed, posted) and wrote: a pull request's title and body, including the `--body "$(cat <<'EOF' …)"` form, plus comments, reviews and Slack
   posts. Search by words or a link, filter with `--since`, `--until`, `--who`, `--source`, `--mine`

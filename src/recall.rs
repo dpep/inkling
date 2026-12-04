@@ -13,8 +13,8 @@
 //! prose here, and only its own (docs/watching.md, "Recall"). `search` is a
 //! trigram full-text index over titles and that prose.
 
-use crate::domain::model::Reference;
-use crate::domain::watch::{Event, Sighting, Standing};
+use crate::domain::model::{Reference, State};
+use crate::domain::watch::{Axis, Event, Sighting, Standing};
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::BTreeMap;
@@ -80,7 +80,8 @@ const TEXT: usize = 64 * 1024;
 mod kind {
     /// A transition a reading found.
     pub const EVENT: &str = "event";
-    /// Somebody commented or replied: who and when, never what.
+    /// Somebody commented, replied, posted, merged or moved it: who and
+    /// when, never what they wrote.
     pub const REMARK: &str = "remark";
     /// Something a session did: opened, pushed, merged, viewed.
     pub const DID: &str = "did";
@@ -195,40 +196,55 @@ impl Recall {
                     Some(&state(&sighting.standing)),
                     at,
                 )?;
+                let key = reference.key();
                 for remark in sighting.discussion.iter().flat_map(|d| &d.remarks) {
                     let what = match (remark.approval, remark.lines, remark.body) {
                         (true, _, _) => "approved",
                         (false, 0, _) => "commented",
                         (false, _, _) => "reviewed",
                     };
-                    tx.execute(
-                        "INSERT OR IGNORE INTO log (key, at, kind, actor, what, origin)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                        params![
-                            reference.key(),
-                            stamp(remark.at),
-                            kind::REMARK,
-                            remark.by,
-                            what,
-                            format!("{}#{}", reference.key(), remark.id),
-                        ],
+                    let origin = format!("{key}#{}", remark.id);
+                    actor(tx, &key, Some(remark.at), &remark.by, what, &origin)?;
+                }
+                let (posts, what) = match &sighting.standing {
+                    Standing::Message { replies, .. } => (Some(replies), "replied"),
+                    Standing::Channel { arrived, .. } => (Some(arrived), "posted"),
+                    _ => (None, ""),
+                };
+                for (ts, user) in posts.into_iter().flatten() {
+                    let by = sighting.by.names.get(user).unwrap_or(user);
+                    let at = Some(slack_time(ts).unwrap_or(at));
+                    actor(
+                        tx,
+                        &key,
+                        at,
+                        &format!("@{by}"),
+                        what,
+                        &format!("{key}#{ts}"),
                     )?;
                 }
-                if let Standing::Message { replies, .. } = &sighting.standing {
-                    for (ts, user) in replies {
-                        let by = sighting.by.names.get(user).unwrap_or(user);
-                        tx.execute(
-                            "INSERT OR IGNORE INTO log (key, at, kind, actor, what, origin)
-                             VALUES (?1, ?2, ?3, ?4, 'replied', ?5)",
-                            params![
-                                reference.key(),
-                                stamp(slack_time(ts).unwrap_or(at)),
-                                kind::REMARK,
-                                format!("@{by}"),
-                                format!("{}#{ts}", reference.key()),
-                            ],
-                        )?;
-                    }
+                // Who merged or toggled draft, dated by the transition when
+                // this reading found one.
+                let moved = |to: &dyn Fn(&Event) -> bool| {
+                    events
+                        .iter()
+                        .find(|e| e.reference == *reference && e.axis == Axis::State && to(e))
+                        .map(|e| e.at)
+                };
+                if let Some(by) = &sighting.by.merged {
+                    let at = moved(&|e| e.to == "merged");
+                    actor(tx, &key, at, by, "merged", &format!("{key}#merged"))?;
+                }
+                if let Some(by) = &sighting.by.draft {
+                    let what = match &sighting.standing {
+                        Standing::PullRequest {
+                            state: State::Draft,
+                            ..
+                        } => "drafted",
+                        _ => "readied",
+                    };
+                    let at = moved(&|e| e.to == "draft" || e.from == "draft");
+                    actor(tx, &key, at, by, what, &format!("{key}#draft:{by}"))?;
                 }
             }
             for event in events {
@@ -506,6 +522,27 @@ fn create_private(path: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Who did something to an item, logged once per `origin`. With no `at`, it
+/// is dated no later than what the item already shows: a first reading of a
+/// pull request merged a year ago mustn't make it recent.
+fn actor(
+    tx: &rusqlite::Transaction,
+    key: &str,
+    at: Option<DateTime<Utc>>,
+    by: &str,
+    what: &str,
+    origin: &str,
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT OR IGNORE INTO log (key, at, kind, actor, what, origin)
+         VALUES (?1, coalesce(?2, (SELECT max(at) FROM log WHERE key = ?1),
+                                 (SELECT first_seen FROM items WHERE key = ?1)),
+                 ?3, ?4, ?5, ?6)",
+        params![key, at.map(stamp), kind::REMARK, by, what, origin],
+    )?;
+    Ok(())
+}
+
 /// Whether an item already has a title.
 fn titled(tx: &rusqlite::Transaction, reference: &Reference) -> rusqlite::Result<bool> {
     let title: Option<String> = tx
@@ -723,14 +760,12 @@ fn search(connection: &Connection, query: &Query) -> rusqlite::Result<Vec<Hit>> 
         ));
     }
     if let Some(who) = &query.who {
-        // An actor, or the `by @alice` a transition's detail carries.
-        // Within the window too, like --mine: who said something then.
+        // Only actors: a transition's text is a check name or an emoji as
+        // often as a person. Within the window too, like --mine.
         let pattern = bind(format!("%{}%", like(who.trim_start_matches('@'))));
         sql.push_str(&format!(
             " AND EXISTS (SELECT 1 FROM log WHERE log.key = items.key{within}
-                          AND (actor LIKE {pattern} ESCAPE '\\'
-                               OR (kind = '{event}' AND text LIKE {pattern} ESCAPE '\\')))",
-            event = kind::EVENT,
+                          AND actor LIKE {pattern} ESCAPE '\\')"
         ));
     }
     // "What were we working on yesterday" means what a session did
@@ -976,8 +1011,7 @@ fn flat_edge(text: &str, flat: &dyn Fn(&str) -> String) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::model::State;
-    use crate::domain::watch::{Actors, Axis, Discussion, Remark};
+    use crate::domain::watch::{Actors, Discussion, Remark};
 
     fn scratch() -> (tempdir::Dir, Recall) {
         let dir = tempdir::Dir::new();
@@ -1519,16 +1553,28 @@ mod tests {
         assert_eq!(std::fs::read(recall.path()).unwrap(), before);
     }
 
+    /// A pull request merged by `who`, and the transition that says so.
+    fn merged(reference: Reference, who: &str, at: DateTime<Utc>) -> (Sighting, Event) {
+        let mut read = sighting("Merged", State::Merged);
+        read.by.merged = Some(who.into());
+        let event = Event {
+            at,
+            ..event(reference, &format!("by {who}"))
+        };
+        (read, event)
+    }
+
     #[test]
     fn who_in_a_window_means_involved_in_that_window() {
         let (_dir, recall) = scratch();
-        let alice = Event {
-            at: ago(1),
-            ..event(pr(1), "by @alice")
-        };
-        recall.readings(ago(1), &[], &[alice]);
+        let (read, moved) = merged(pr(1), "@alice", ago(1));
+        recall.readings(ago(1), &[(pr(1), read)], &[moved]);
         let window = Utc::now() - chrono::TimeDelta::minutes(30);
-        recall.readings(Utc::now(), &[], &[event(pr(1), "by @bob")]);
+        let mut drafted = sighting("Draft", State::Draft);
+        drafted.by.draft = Some("@bob".into());
+        let mut toggled = event(pr(1), "by @bob");
+        (toggled.from, toggled.to) = ("merged".into(), "draft".into());
+        recall.readings(Utc::now(), &[(pr(1), drafted)], &[toggled]);
         let alice = Query {
             who: Some("alice".into()),
             since: Some(window),
@@ -1541,6 +1587,83 @@ mod tests {
             ..query(&[])
         };
         assert_eq!(recall.search(&bob).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn who_matches_people_never_a_check_name() {
+        let (_dir, recall) = scratch();
+        let (read, moved) = merged(pr(1), "@alice", Utc::now());
+        recall.readings(Utc::now(), &[(pr(1), read)], &[moved]);
+        let mut red = event(pr(2), "build");
+        (red.axis, red.from, red.to) = (Axis::Checks, "pending".into(), "failure".into());
+        recall.readings(Utc::now(), &[(pr(2), sighting("Red", State::Open))], &[red]);
+        let who = |name: &str| {
+            recall
+                .search(&Query {
+                    who: Some(name.into()),
+                    ..query(&[])
+                })
+                .unwrap()
+        };
+        assert!(who("build").is_empty(), "a check is not a person");
+        let hits = who("alice");
+        assert_eq!(keys(&hits), vec!["github.com/dpep/inkling#1"]);
+        assert_eq!(hits[0].people, vec!["@alice"], "and says who merged it");
+    }
+
+    #[test]
+    fn who_merged_long_ago_does_not_make_it_recent() {
+        let (_dir, recall) = scratch();
+        let mut read = sighting("Merged long ago", State::Merged);
+        read.by.merged = Some("@alice".into());
+        read.discussion = Some(Discussion {
+            remarks: vec![Remark {
+                id: "IC_1".into(),
+                at: "2024-04-29T10:00:00Z".parse().unwrap(),
+                by: "@sarah".into(),
+                lines: 0,
+                body: true,
+                approval: false,
+            }],
+            total: 1,
+            complete_after: None,
+        });
+        // A first reading: no transition says when it merged.
+        recall.readings(Utc::now(), &[(pr(1), read)], &[]);
+        let hits = recall
+            .search(&Query {
+                who: Some("alice".into()),
+                ..query(&[])
+            })
+            .unwrap();
+        assert_eq!(hits[0].last_activity, "2024-04-29T10:00:00Z");
+    }
+
+    #[test]
+    fn who_matches_whoever_posted_in_a_watched_channel() {
+        let (_dir, recall) = scratch();
+        let channel = Reference::SlackChannel {
+            channel: "C0123ABC".into(),
+            name: Some("eng".into()),
+        };
+        let mut read = sighting("#eng", State::Open);
+        read.standing = Standing::Channel {
+            count: 1,
+            newest: Some("1764583200.000100".into()),
+            arrived: [("1764583200.000100".to_string(), "U1".to_string())].into(),
+            more: false,
+        };
+        read.by.names = [("U1".to_string(), "sarah".to_string())].into();
+        recall.readings(Utc::now(), &[(channel, read)], &[]);
+        let hits = recall
+            .search(&Query {
+                who: Some("sarah".into()),
+                ..query(&[])
+            })
+            .unwrap();
+        assert_eq!(keys(&hits), vec!["slack:C0123ABC"]);
+        assert_eq!(hits[0].people, vec!["@sarah"]);
+        assert_eq!(hits[0].last_activity, "2025-12-01T10:00:00Z");
     }
 
     #[test]
@@ -1603,7 +1726,7 @@ mod tests {
     }
 
     #[test]
-    fn who_matches_commenters_and_actors() {
+    fn who_matches_commenters() {
         let (_dir, recall) = scratch();
         let mut talked = sighting("Web services", State::Open);
         talked.discussion = Some(Discussion {
@@ -1636,32 +1759,6 @@ mod tests {
             .unwrap();
         assert_eq!(keys(&hits), vec!["github.com/dpep/inkling#1"]);
         assert_eq!(hits[0].people, vec!["@sarah"]);
-
-        let event = Event {
-            seq: 1,
-            at: Utc::now(),
-            reference: pr(2),
-            axis: Axis::State,
-            from: "open".into(),
-            to: "merged".into(),
-            title: "Quiet".into(),
-            detail: Some("by @alice".into()),
-            job: None,
-            receipt_for: Default::default(),
-            partial: false,
-            lines: 0,
-            after: None,
-            audience: Default::default(),
-        };
-        recall.readings(Utc::now(), &[], &[event]);
-        let hits = recall
-            .search(&Query {
-                who: Some("@alice".into()),
-                source: Some("github".into()),
-                ..query(&[])
-            })
-            .unwrap();
-        assert_eq!(keys(&hits), vec!["github.com/dpep/inkling#2"]);
     }
 
     #[test]
