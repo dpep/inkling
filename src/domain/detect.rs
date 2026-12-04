@@ -193,6 +193,23 @@ const PULL_COMMANDS: [&str; 7] = [
 
 const ISSUE_COMMAND: &str = "acli jira workitem";
 const BROWSE: &str = "atlassian.net/browse/";
+const PUSH: &str = "git push";
+const BROWSED: &str = "browse url";
+
+/// Every reason `touched` gives for a reference, so a caller that maps them
+/// can be checked against all of them. `touched` asserts it gives no other.
+pub const LABELS: [&str; 10] = [
+    "gh pr create",
+    "gh pr view",
+    "gh pr checks",
+    "gh pr ready",
+    "gh pr merge",
+    "gh pr edit",
+    "gh pr comment",
+    ISSUE_COMMAND,
+    PUSH,
+    BROWSED,
+];
 
 /// Enough output to find a reference in, and no more.
 ///
@@ -237,6 +254,7 @@ pub fn touched(command: &str, output: &str, hosts: &[String]) -> Vec<(Reference,
     let output = capped(output);
     let mut found: Vec<(Reference, &'static str)> = Vec::new();
     let mut add = |reference: Reference, why: &'static str| {
+        debug_assert!(LABELS.contains(&why), "{why} is missing from LABELS");
         if found.len() < MAX_REFERENCES && !found.iter().any(|(seen, _)| *seen == reference) {
             found.push((reference, why));
         }
@@ -271,7 +289,7 @@ pub fn touched(command: &str, output: &str, hosts: &[String]) -> Vec<(Reference,
         // URL, and some remotes print it. When none does, `pushed` names the
         // branch and the hook looks it up.
         for reference in detect(output, hosts) {
-            add(reference, "git push");
+            add(reference, PUSH);
         }
     }
     if let Some(at) = run_at(command, ISSUE_COMMAND) {
@@ -286,7 +304,7 @@ pub fn touched(command: &str, output: &str, hosts: &[String]) -> Vec<(Reference,
         if word.contains(BROWSE)
             && let Some(reference) = parse_jira(word)
         {
-            add(reference, "browse url");
+            add(reference, BROWSED);
         }
     }
     found

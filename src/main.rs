@@ -1804,7 +1804,7 @@ fn captured(
     };
     let mut notes: Vec<Note> = touched
         .iter()
-        .map(|(reference, why)| did(reference, action(why)))
+        .filter_map(|(reference, why)| Some(did(reference, action(why)?)))
         .collect();
     for receipt in receipts {
         match receipt {
@@ -1855,18 +1855,20 @@ fn captured(
     notes
 }
 
-/// What a session did, from what made the hook notice it.
-fn action(why: &str) -> &'static str {
-    match why {
+/// What a session did, from what made the hook notice it. `None` for a
+/// reason nobody mapped, which a test over `detect::LABELS` rules out.
+fn action(why: &str) -> Option<&'static str> {
+    Some(match why {
         "gh pr create" => "opened",
         "gh pr comment" => "commented",
         "gh pr merge" => "merged",
         "gh pr ready" => "readied",
         "gh pr edit" => "edited",
+        "gh pr view" | "gh pr checks" | "acli jira workitem" | "browse url" => "viewed",
         "git push" => "pushed",
         "slack send" | "chat.postMessage" => "posted",
-        _ => "viewed",
-    }
+        _ => return None,
+    })
 }
 
 /// The branch checked out where the session's Bash runs, which is what `gh pr
@@ -4305,6 +4307,22 @@ mod tests {
                 },
             ],
             "the link in the body is words, not something the session did"
+        );
+    }
+
+    #[test]
+    fn every_reason_to_notice_something_names_what_was_done() {
+        use inkling::domain::{detect, slack};
+        let unmapped: Vec<_> = detect::LABELS
+            .into_iter()
+            .chain(["slack send", slack::POST_METHOD])
+            .filter(|why| super::action(why).is_none())
+            .collect();
+        assert!(unmapped.is_empty(), "{unmapped:?}");
+        assert_eq!(
+            super::action("gh pr renamed"),
+            None,
+            "no fallback to viewed"
         );
     }
 
