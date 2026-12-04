@@ -9,7 +9,7 @@ use crate::domain::model::Reference;
 use crate::domain::watch::{Axis, Head, Receipt};
 use iriq::Extractor;
 
-mod shell;
+pub(crate) mod shell;
 
 #[cfg(test)]
 mod corpus;

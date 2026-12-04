@@ -9,6 +9,7 @@
 //! in a description must never start a watch (`detect::arguments` stops at
 //! the first body or title), and nothing here feeds back into that.
 
+use crate::domain::detect::shell::{Word, words};
 use crate::domain::detect::{self, run_at};
 use crate::domain::model::Reference;
 
@@ -114,7 +115,7 @@ fn named(
     let mut plain = Vec::new();
     let mut skip = false;
     for word in words {
-        let Some(word) = word.as_deref() else {
+        let Some(word) = word.literal() else {
             skip = false;
             continue;
         };
@@ -135,7 +136,7 @@ fn named(
         .next()
         .or_else(|| {
             // A word only the shell knows is no number.
-            let words = words.iter().map(|word| word.as_deref().unwrap_or("$"));
+            let words = words.iter().map(|word| word.literal().unwrap_or("$"));
             detect::numbered(words, hosts)
         })
 }
@@ -145,11 +146,11 @@ fn named(
 fn value(words: &[Word], flags: &[&str]) -> Option<String> {
     let mut words = words.iter();
     while let Some(word) = words.next() {
-        let Some(word) = word.as_deref() else {
+        let Some(word) = word.literal() else {
             continue;
         };
         if flags.contains(&word) {
-            return words.next().cloned().flatten();
+            return words.next().and_then(Word::literal).map(str::to_string);
         }
         if let Some((flag, rest)) = word.split_once('=')
             && flags.contains(&flag)
@@ -159,172 +160,6 @@ fn value(words: &[Word], flags: &[&str]) -> Option<String> {
         }
     }
     None
-}
-
-/// A shell word as the command would see it, or `None` for one whose value
-/// only the shell knows: a variable, a command substitution, a backtick.
-type Word = Option<String>;
-
-/// The words of one simple command, up to the end of its shell segment or a
-/// redirection. Not a shell: enough quoting to read a body back, and the one
-/// heredoc form agents write bodies with — `--body "$(cat <<'EOF'` … `EOF` …
-/// `)"`. `None` for a quote never closed, whose words can't be told apart.
-fn words(command: &str) -> Option<Vec<Word>> {
-    let chars: Vec<char> = command.chars().collect();
-    let mut out = Vec::new();
-    let mut word = String::new();
-    let mut started = false;
-    let mut opaque = false;
-    let mut i = 0;
-    let finish = |out: &mut Vec<Word>, word: &mut String, started: &mut bool, opaque: &mut bool| {
-        if *started {
-            out.push((!*opaque).then(|| std::mem::take(word)));
-        }
-        word.clear();
-        *started = false;
-        *opaque = false;
-    };
-    while i < chars.len() {
-        let c = chars[i];
-        match c {
-            '\n' | ';' | '|' | '&' => break,
-            '<' | '>' => {
-                // `2>&1`: the digits were a file descriptor, not a word.
-                if !opaque && word.chars().all(|c| c.is_ascii_digit()) {
-                    started = false;
-                }
-                break;
-            }
-            ' ' | '\t' => finish(&mut out, &mut word, &mut started, &mut opaque),
-            '\\' => {
-                started = true;
-                i += 1;
-                match chars.get(i) {
-                    Some('\n') => {}
-                    Some(&next) => word.push(next),
-                    None => {}
-                }
-            }
-            '\'' => {
-                started = true;
-                i += 1;
-                while i < chars.len() && chars[i] != '\'' {
-                    word.push(chars[i]);
-                    i += 1;
-                }
-                if i == chars.len() {
-                    return None;
-                }
-            }
-            '"' => {
-                started = true;
-                i += 1;
-                while i < chars.len() && chars[i] != '"' {
-                    match chars[i] {
-                        '\\' if matches!(chars.get(i + 1), Some('"' | '\\' | '$' | '`')) => {
-                            word.push(chars[i + 1]);
-                            i += 1;
-                        }
-                        '\\' if chars.get(i + 1) == Some(&'\n') => i += 1,
-                        '$' if chars.get(i + 1) == Some(&'(') => match heredoc(&chars, i) {
-                            Some((body, end)) => {
-                                word.push_str(&body);
-                                i = end;
-                            }
-                            None => {
-                                opaque = true;
-                                i = closing(&chars, i + 1);
-                            }
-                        },
-                        '$' if chars
-                            .get(i + 1)
-                            .is_some_and(|n| n.is_alphanumeric() || "_{".contains(*n)) =>
-                        {
-                            opaque = true;
-                        }
-                        '`' => opaque = true,
-                        other => word.push(other),
-                    }
-                    i += 1;
-                }
-                if i >= chars.len() {
-                    return None;
-                }
-            }
-            '$' if chars.get(i + 1) == Some(&'(') => {
-                started = true;
-                match heredoc(&chars, i) {
-                    Some((body, end)) => {
-                        word.push_str(&body);
-                        i = end;
-                    }
-                    None => {
-                        opaque = true;
-                        i = closing(&chars, i + 1);
-                    }
-                }
-            }
-            '$' | '`' => {
-                started = true;
-                opaque = true;
-            }
-            other => {
-                started = true;
-                word.push(other);
-            }
-        }
-        i += 1;
-    }
-    finish(&mut out, &mut word, &mut started, &mut opaque);
-    Some(out)
-}
-
-/// `$(cat <<'EOF'` at `at`: the heredoc's body, and where its `)` is. `None`
-/// for any other substitution.
-fn heredoc(chars: &[char], at: usize) -> Option<(String, usize)> {
-    let rest: String = chars[at..].iter().collect();
-    let inner = rest.strip_prefix("$(")?.trim_start();
-    let inner = inner.strip_prefix("cat")?.trim_start();
-    let inner = inner
-        .strip_prefix("<<")?
-        .trim_start_matches('-')
-        .trim_start();
-    let (first, body) = inner.split_once('\n')?;
-    let delimiter = first.trim().trim_matches(|c| c == '\'' || c == '"');
-    if delimiter.is_empty() || delimiter.contains(char::is_whitespace) {
-        return None;
-    }
-    let mut text = Vec::new();
-    let mut consumed = rest.len() - body.len();
-    for line in body.split_inclusive('\n') {
-        consumed += line.len();
-        if line.trim() == delimiter {
-            let after: String = rest[consumed..].chars().collect();
-            let close = after.find(')')?;
-            let end = at + rest[..consumed].chars().count() + after[..close].chars().count();
-            return Some((text.join("").trim_end().to_string(), end));
-        }
-        text.push(line);
-    }
-    None
-}
-
-/// Where the `)` that closes the `(` at `open` is, or the end.
-fn closing(chars: &[char], open: usize) -> usize {
-    let mut depth = 0;
-    for (i, c) in chars.iter().enumerate().skip(open) {
-        match c {
-            '(' => depth += 1,
-            ')' => {
-                depth -= 1;
-                if depth == 0 {
-                    return i;
-                }
-            }
-            _ => {}
-        }
-    }
-    chars.len()
 }
 
 #[cfg(test)]

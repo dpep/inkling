@@ -16,14 +16,27 @@ const RESERVED: [&str; 10] = [
 /// Shells whose `-c` string is itself a command line.
 const SHELLS: [&str; 4] = ["sh", "bash", "zsh", "dash"];
 
+use std::ops::Range;
+
 /// How deep `bash -c "sh -c '…'"` is followed.
 const MAX_DEPTH: usize = 4;
 
 /// Byte offsets in `line` where a command word starts.
 pub(super) fn command_starts(line: &str) -> Vec<usize> {
-    let mut starts = Vec::new();
-    scan(line, 0, 0, &mut starts);
-    starts
+    commands(line)
+        .into_iter()
+        .map(|range| range.start)
+        .collect()
+}
+
+/// Where each command word in `line` starts, to where its simple command
+/// ends: a separator, a newline, a comment, the `)` or backtick closing it,
+/// or the end of the `-c` string it is in. In order of where they start.
+pub(super) fn commands(line: &str) -> Vec<Range<usize>> {
+    let mut found = Vec::new();
+    scan(line, 0, 0, &mut found);
+    found.sort_by_key(|range| range.start);
+    found
 }
 
 fn is_assignment(word: &str) -> bool {
@@ -45,11 +58,13 @@ struct Code {
     closer: Option<u8>,
     /// Whether the next word is in command position.
     expect: bool,
-    word: Option<Word>,
+    word: Option<Begun>,
     shell: Shell,
+    /// Where the command words of the simple command so far start.
+    starts: Vec<usize>,
 }
 
-struct Word {
+struct Begun {
     start: usize,
     command: bool,
 }
@@ -69,22 +84,23 @@ impl Code {
             expect: true,
             word: None,
             shell: Shell::No,
+            starts: Vec::new(),
         }
     }
 
-    fn begin(&mut self, at: usize, offset: usize, starts: &mut Vec<usize>) {
+    fn begin(&mut self, at: usize, offset: usize) {
         if self.word.is_none() {
-            self.word = Some(Word {
+            self.word = Some(Begun {
                 start: at,
                 command: self.expect,
             });
             if self.expect {
-                starts.push(offset + at);
+                self.starts.push(offset + at);
             }
         }
     }
 
-    fn end(&mut self, line: &str, at: usize, offset: usize, depth: usize, starts: &mut Vec<usize>) {
+    fn end(&mut self, line: &str, at: usize, offset: usize, depth: usize, found: &mut Found) {
         let Some(word) = self.word.take() else {
             return;
         };
@@ -114,7 +130,7 @@ impl Code {
                         || text.starts_with('"') && text.ends_with('"'));
                 if quoted && depth < MAX_DEPTH {
                     let inner = &text[1..text.len() - 1];
-                    scan(inner, offset + word.start + 1, depth + 1, starts);
+                    scan(inner, offset + word.start + 1, depth + 1, found);
                 }
                 Shell::No
             }
@@ -122,13 +138,17 @@ impl Code {
         };
     }
 
-    fn separate(&mut self) {
+    /// The simple command ends at `at`.
+    fn separate(&mut self, at: usize, offset: usize, found: &mut Found) {
         self.expect = true;
         self.shell = Shell::No;
+        found.extend(self.starts.drain(..).map(|start| start..offset + at));
     }
 }
 
-fn scan(line: &str, offset: usize, depth: usize, starts: &mut Vec<usize>) {
+type Found = Vec<Range<usize>>;
+
+fn scan(line: &str, offset: usize, depth: usize, found: &mut Found) {
     let b = line.as_bytes();
     let mut stack = vec![Frame::Code(Code::new(None))];
     let mut heredocs: Vec<&str> = Vec::new();
@@ -150,28 +170,28 @@ fn scan(line: &str, offset: usize, depth: usize, starts: &mut Vec<usize>) {
                 _ => {}
             },
             Some(Frame::Code(code)) => match c {
-                b' ' | b'\t' => code.end(line, i, offset, depth, starts),
+                b' ' | b'\t' => code.end(line, i, offset, depth, found),
                 b'\n' => {
-                    code.end(line, i, offset, depth, starts);
-                    code.separate();
+                    code.end(line, i, offset, depth, found);
+                    code.separate(i, offset, found);
                     if !heredocs.is_empty() {
                         i = past_heredocs(line, i + 1, &mut heredocs);
                         continue;
                     }
                 }
                 b';' | b'|' => {
-                    code.end(line, i, offset, depth, starts);
-                    code.separate();
+                    code.end(line, i, offset, depth, found);
+                    code.separate(i, offset, found);
                 }
                 b'&' => {
-                    code.end(line, i, offset, depth, starts);
+                    code.end(line, i, offset, depth, found);
                     // `2>&1` and `>&2` redirect; they don't separate.
                     if i == 0 || !matches!(b[i - 1], b'<' | b'>') {
-                        code.separate();
+                        code.separate(i, offset, found);
                     }
                 }
                 b'<' if b.get(i + 1) == Some(&b'<') && b.get(i + 2) != Some(&b'<') => {
-                    code.end(line, i, offset, depth, starts);
+                    code.end(line, i, offset, depth, found);
                     let (delimiter, after) = heredoc(line, i + 2);
                     if !delimiter.is_empty() {
                         heredocs.push(delimiter);
@@ -179,41 +199,43 @@ fn scan(line: &str, offset: usize, depth: usize, starts: &mut Vec<usize>) {
                     i = after;
                     continue;
                 }
-                b'<' | b'>' => code.end(line, i, offset, depth, starts),
+                b'<' | b'>' => code.end(line, i, offset, depth, found),
                 b'(' => push = Some(Frame::Code(Code::new(Some(b')')))),
                 b')' | b'`' if code.closer == Some(c) => {
-                    code.end(line, i, offset, depth, starts);
+                    code.end(line, i, offset, depth, found);
+                    code.separate(i, offset, found);
                     pop = true;
                 }
                 // A `case` pattern's close: a command follows.
                 b')' => {
-                    code.end(line, i, offset, depth, starts);
-                    code.separate();
+                    code.end(line, i, offset, depth, found);
+                    code.separate(i, offset, found);
                 }
                 b'`' => {
-                    code.begin(i, offset, starts);
+                    code.begin(i, offset);
                     push = Some(Frame::Code(Code::new(Some(b'`'))));
                 }
                 b'\'' => {
-                    code.begin(i, offset, starts);
+                    code.begin(i, offset);
                     match line[i + 1..].find('\'') {
                         Some(close) => i += close + 1,
                         None => break,
                     }
                 }
                 b'"' => {
-                    code.begin(i, offset, starts);
+                    code.begin(i, offset);
                     push = Some(Frame::Double);
                 }
                 b'\\' => {
-                    code.begin(i, offset, starts);
+                    code.begin(i, offset);
                     i += 1;
                 }
                 b'#' if code.word.is_none() => {
+                    code.separate(i, offset, found);
                     i = line[i..].find('\n').map_or(b.len(), |n| i + n);
                     continue;
                 }
-                _ => code.begin(i, offset, starts),
+                _ => code.begin(i, offset),
             },
         }
         if pop {
@@ -223,7 +245,13 @@ fn scan(line: &str, offset: usize, depth: usize, starts: &mut Vec<usize>) {
         i += 1;
     }
     if let Some(Frame::Code(code)) = stack.last_mut() {
-        code.end(line, line.len(), offset, depth, starts);
+        code.end(line, line.len(), offset, depth, found);
+    }
+    // Whatever is still open ends with the line.
+    for frame in &mut stack {
+        if let Frame::Code(code) = frame {
+            code.separate(line.len(), offset, found);
+        }
     }
 }
 
@@ -259,6 +287,190 @@ fn past_heredocs(line: &str, mut at: usize, pending: &mut Vec<&str>) -> usize {
     at
 }
 
+/// A shell word as the command would see it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Word {
+    Literal(String),
+    /// One whose value only the shell knows: a variable, a command
+    /// substitution, a backtick.
+    Opaque,
+}
+
+impl Word {
+    /// The word's text, unless only the shell knows it.
+    pub(crate) fn literal(&self) -> Option<&str> {
+        match self {
+            Word::Literal(text) => Some(text),
+            Word::Opaque => None,
+        }
+    }
+}
+
+/// The words of one simple command, up to the end of its shell segment or a
+/// redirection. Not a shell: enough quoting to read a body back, and the one
+/// heredoc form agents write bodies with — `--body "$(cat <<'EOF'` … `EOF` …
+/// `)"`. `None` for a quote never closed, whose words can't be told apart.
+pub(crate) fn words(command: &str) -> Option<Vec<Word>> {
+    let chars: Vec<char> = command.chars().collect();
+    let mut out = Vec::new();
+    let mut word = String::new();
+    let mut started = false;
+    let mut opaque = false;
+    let mut i = 0;
+    let finish = |out: &mut Vec<Word>, word: &mut String, started: &mut bool, opaque: &mut bool| {
+        if *started {
+            out.push(match *opaque {
+                true => Word::Opaque,
+                false => Word::Literal(std::mem::take(word)),
+            });
+        }
+        word.clear();
+        *started = false;
+        *opaque = false;
+    };
+    while i < chars.len() {
+        let c = chars[i];
+        match c {
+            '\n' | ';' | '|' | '&' => break,
+            '<' | '>' => {
+                // `2>&1`: the digits were a file descriptor, not a word.
+                if !opaque && word.chars().all(|c| c.is_ascii_digit()) {
+                    started = false;
+                }
+                break;
+            }
+            ' ' | '\t' => finish(&mut out, &mut word, &mut started, &mut opaque),
+            '\\' => {
+                started = true;
+                i += 1;
+                match chars.get(i) {
+                    Some('\n') => {}
+                    Some(&next) => word.push(next),
+                    None => {}
+                }
+            }
+            '\'' => {
+                started = true;
+                i += 1;
+                while i < chars.len() && chars[i] != '\'' {
+                    word.push(chars[i]);
+                    i += 1;
+                }
+                if i == chars.len() {
+                    return None;
+                }
+            }
+            '"' => {
+                started = true;
+                i += 1;
+                while i < chars.len() && chars[i] != '"' {
+                    match chars[i] {
+                        '\\' if matches!(chars.get(i + 1), Some('"' | '\\' | '$' | '`')) => {
+                            word.push(chars[i + 1]);
+                            i += 1;
+                        }
+                        '\\' if chars.get(i + 1) == Some(&'\n') => i += 1,
+                        '$' if chars.get(i + 1) == Some(&'(') => match cat_heredoc(&chars, i) {
+                            Some((body, end)) => {
+                                word.push_str(&body);
+                                i = end;
+                            }
+                            None => {
+                                opaque = true;
+                                i = closing(&chars, i + 1);
+                            }
+                        },
+                        '$' if chars
+                            .get(i + 1)
+                            .is_some_and(|n| n.is_alphanumeric() || "_{".contains(*n)) =>
+                        {
+                            opaque = true;
+                        }
+                        '`' => opaque = true,
+                        other => word.push(other),
+                    }
+                    i += 1;
+                }
+                if i >= chars.len() {
+                    return None;
+                }
+            }
+            '$' if chars.get(i + 1) == Some(&'(') => {
+                started = true;
+                match cat_heredoc(&chars, i) {
+                    Some((body, end)) => {
+                        word.push_str(&body);
+                        i = end;
+                    }
+                    None => {
+                        opaque = true;
+                        i = closing(&chars, i + 1);
+                    }
+                }
+            }
+            '$' | '`' => {
+                started = true;
+                opaque = true;
+            }
+            other => {
+                started = true;
+                word.push(other);
+            }
+        }
+        i += 1;
+    }
+    finish(&mut out, &mut word, &mut started, &mut opaque);
+    Some(out)
+}
+
+/// `$(cat <<'EOF'` at `at`: the heredoc's body, and where its `)` is. `None`
+/// for any other substitution.
+fn cat_heredoc(chars: &[char], at: usize) -> Option<(String, usize)> {
+    let rest: String = chars[at..].iter().collect();
+    let inner = rest.strip_prefix("$(")?.trim_start();
+    let inner = inner.strip_prefix("cat")?.trim_start();
+    let inner = inner
+        .strip_prefix("<<")?
+        .trim_start_matches('-')
+        .trim_start();
+    let (first, body) = inner.split_once('\n')?;
+    let delimiter = first.trim().trim_matches(|c| c == '\'' || c == '"');
+    if delimiter.is_empty() || delimiter.contains(char::is_whitespace) {
+        return None;
+    }
+    let mut text = Vec::new();
+    let mut consumed = rest.len() - body.len();
+    for line in body.split_inclusive('\n') {
+        consumed += line.len();
+        if line.trim() == delimiter {
+            let after: String = rest[consumed..].chars().collect();
+            let close = after.find(')')?;
+            let end = at + rest[..consumed].chars().count() + after[..close].chars().count();
+            return Some((text.join("").trim_end().to_string(), end));
+        }
+        text.push(line);
+    }
+    None
+}
+
+/// Where the `)` that closes the `(` at `open` is, or the end.
+fn closing(chars: &[char], open: usize) -> usize {
+    let mut depth = 0;
+    for (i, c) in chars.iter().enumerate().skip(open) {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return i;
+                }
+            }
+            _ => {}
+        }
+    }
+    chars.len()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -289,6 +501,51 @@ mod tests {
             ("a 'unclosed; b", vec!["a"]),
         ] {
             assert_eq!(words_run(line), expected, "{line}");
+        }
+    }
+
+    #[test]
+    fn a_command_ends_where_the_shell_ends_it() {
+        for (line, expected) in [
+            ("(cd r && git push)", vec!["cd r", "git push"]),
+            ("out=$(git push)", vec!["out=$(git push)", "git push"]),
+            ("x=`git push`", vec!["x=`git push`", "git push"]),
+            (
+                "bash -lc 'cd r && git push'",
+                vec!["bash -lc 'cd r && git push'", "cd r", "git push"],
+            ),
+            ("git push # it's", vec!["git push"]),
+            ("git \\\n push", vec!["git \\\n push"]),
+            ("a 2>&1 | b", vec!["a 2>&1", "b"]),
+            ("cat <<EOF\nx\nEOF\nc", vec!["cat <<EOF", "c"]),
+            ("a \"$(b", vec!["a \"$(b", "b"]),
+        ] {
+            let found: Vec<&str> = commands(line)
+                .into_iter()
+                .map(|range| line[range].trim())
+                .collect();
+            assert_eq!(found, expected, "{line}");
+        }
+    }
+
+    #[test]
+    fn words_are_read_as_the_command_sees_them() {
+        let lit = |text: &str| Word::Literal(text.into());
+        for (segment, expected) in [
+            (
+                r#"a "b \"c\"" 'd e'"#,
+                Some(vec![lit("a"), lit("b \"c\""), lit("d e")]),
+            ),
+            (
+                "a $X \"$(b)\" `c`",
+                Some(vec![lit("a"), Word::Opaque, Word::Opaque, Word::Opaque]),
+            ),
+            ("a 2>&1 b", Some(vec![lit("a")])),
+            ("a >out b", Some(vec![lit("a")])),
+            ("a 'b", None),
+            ("a \"b", None),
+        ] {
+            assert_eq!(words(segment), expected, "{segment}");
         }
     }
 
