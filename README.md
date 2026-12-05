@@ -419,7 +419,7 @@ inkling recall https://github.com/acme/api/pull/7   # a link finds what it names
 - `--who` matches the people who acted (a login, a Slack name, or part of one), and `--mine` what
   your sessions did. With `--since` or `--until`, both mean within that window.
 - `--session` takes a prefix of a session id; one that matches two sessions is refused.
-- `--limit` (50) caps the results, saying so on stderr when there were more.
+- `--limit` (50) caps the results.
 
 Each result gives the reference, URL, state and title; what your sessions did with it; who was
 involved; and up to three excerpts, each naming where the words matched (`title`, `wrote`, `key`

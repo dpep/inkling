@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **`inkling recall --limit N` just prints N results.** It no longer adds a stderr line when there
+  were more, which read like an error.
+
 ## 0.5.0 — 2026-12-03
 
 **Upgrading.** Nothing to do: `watches.json` is unchanged, and `recall.db` is created on its first

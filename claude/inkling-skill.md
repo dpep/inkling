@@ -133,7 +133,7 @@ it knows only what it saw, and it keeps no one else's words.
 | `--source` | `github`, `jira` or `slack` |
 | `--mine` | what a session on this machine did or wrote; with `--since`, did in that window |
 | `--session <id>` | what that session did; a prefix will do, but one matching two sessions is refused |
-| `--limit N` | at most N (default 50); stderr says when there were more |
+| `--limit N` | at most N (default 50) |
 | `--json` / `--ndjson` | an array (`[]` when nothing matches) / one object per line |
 
 Words match any part of a title, key or what a session wrote, in any case;
