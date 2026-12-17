@@ -643,7 +643,7 @@ that ends there: `gh pr merge` claims `merged`, `--status "In Review"` claims
 In Review. Without that, `gh pr ready 45 && gh pr checks 45 --watch` claimed
 the approval and the merge that came while it watched. What is left is
 somebody else making the same move meanwhile: deny the agent's `gh pr merge`,
-merge on the web within ten minutes, and `merged` waits in `events`. What
+merge on the web within ten minutes, and only `events --since` shows `merged`. What
 arrives somewhere else is told, even when the session helped: a PR readied and
 approved between two readings is `draft → approved`, and pushed.
 
@@ -692,9 +692,15 @@ Each objection, and how it is answered:
   reading, which settles the receipt, so the real merge is pushed.
 - **Subagents make "self" wrong.** Accepted. A subagent's Bash carries its
   parent's socket, so its hooks resolve to the parent's reader, and a merge a
-  subagent ran is withheld from a parent that may not know it happened. It is
-  still in the parent's feed, and a subagent's report is where the parent
-  learns what it did.
+  subagent ran is withheld from a parent that may not know it happened. A
+  subagent's report is where the parent learns what it did.
+
+**The prompt hook leaves these out too** (decided 2026-12-16, at the user's
+request). It used to print them unmarked, and an agent told of its own merge
+took it for somebody else's. The cursor moves past them, so a bare `events`
+after a prompt doesn't list them; `events --since` does, for 72 hours. Comments
+by the account are the exception: nothing says whether the session or its
+person wrote one, so a prompt still shows it.
 
 (`gh pr merge` does not return early: the second `merge` in the measurement
 above answered `already merged`.)

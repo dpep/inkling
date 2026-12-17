@@ -293,15 +293,17 @@ A subscribed session gets each transition pushed in as a line starting `inkling:
 at once arrives as one message, a line per change, so a merge queue landing fifteen pull requests
 costs one turn.
 
-A push costs the session a turn, so only what it can act on is pushed. Everything else waits in
-`events` for the next prompt:
+A push costs the session a turn, so only what it can act on is pushed. Everything else waits for
+the next prompt:
 
 - A start: CI beginning (`… → pending`) or a draft marked ready (`draft → open`). The verdict that
   follows is pushed.
-- The session's own doing: comments only you wrote, a reaction the session added, a channel round
-  only it posted in. (A reply it posted isn't news at all.)
+- Comments only you wrote.
 - Less of something: a removed reaction.
 - Anything past five messages in five minutes to one session.
+
+What the session did itself isn't told at all: a merge or Jira transition it ran, a reaction it
+added, a channel round only it posted in. `inkling events --since <cursor>` still shows those.
 
 A red check is held for one more reading, about a minute, and dropped if the checks moved on: some
 CI marks a build red while a retry is still running.
