@@ -390,14 +390,14 @@ running server notices within a second rather than at its next wake.
   a loop. A successor can't immediately hand off again: its build and its
   start time are its own.
 
-- **A worker that panics ends the server**, which would otherwise look healthy
-  while one source was never read. The panic is logged at error (`a server
-  worker panicked`), the tick delivers what was already recorded, and the
-  server exits `panicked`. One that had run 10 minutes (`LASTED`) hands off at
-  once, so a rare bad answer costs an idle session only the gap. A younger one
-  doesn't: its successor would most likely panic the same way. The next session
-  to start, or tool call that touches something to watch, starts a server;
-  until then a prompt reads GitHub and Jira itself.
+- **A read that panics costs only its round.** The panic is logged at error (`a
+  read panicked`) and the source is read again next time, so the other sources
+  never notice. Ending the thread would leave a server that looks healthy and
+  never reads that source again; ending the server would silence the others.
+- **An older build at another path is waited out.** It stands down when it meets
+  a newer store, and can only start itself. So `serve.json` says which store its
+  server can read, and a newer build that finds an older one holding the lock
+  starts a server that waits up to two minutes for it.
 
 ```
 a new build was installed; standing down for it executable=…/inkling
@@ -933,6 +933,9 @@ tool call:
   output is not read: `UTF-8`, `SHA-256` and `CVE-2024` are all issue keys by
   shape. `gh pr list` is excluded because it names everybody's pull requests,
   not the caller's.
+  Output is read only for the kind of link its verb prints, and an issue link
+  only alone on its line, as `gh` prints one: compilers and package managers
+  cite issues in their own warnings.
 
 **Only commands the shell runs.** Agents quote commands all the time — in a
 script's arguments, a JSON payload, a heredoc — and a quoted `gh pr comment
@@ -1428,7 +1431,7 @@ one thing two names, and two watches, whenever a link spelled it the other way.
 - **The event says it is an issue**, because `gh pr view` fails on an issue's
   number and `gh issue view` is the read. A push marks it `(issue)`.
 - **Closed ends it**, as Done ends a Jira issue, and a reopening isn't
-  reported. `gh issue reopen` watches it again.
+  reported. `gh issue reopen` watches it again when it names the repository.
 - **The reason is detail, not state.** `closed as not planned by @x` is the
   state `closed` and a detail, so a session's own `gh issue close` still
   matches the state it leads to, whatever its reason.

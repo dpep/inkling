@@ -767,6 +767,7 @@ gh pr view 7 -R o/r && gh pr view 8 -R o/r
 >>>>>
 # gap: only the first of a verb run twice
 touched github.com/o/r#7 <gh pr view>
+touched github.com/o/r#8 <gh pr view>
 =====
 bash -c 'gh pr view https://github.com/o/r/pull/7'
 >>>>>

@@ -184,10 +184,15 @@ fn looks_like_a_jira_issue(arg: &str) -> bool {
 /// `hosts` is the set of GitHub hosts to honor, so an enterprise install can
 /// be recognized without treating every lookalike domain as GitHub.
 pub fn detect(text: &str, hosts: &[String]) -> Vec<Reference> {
+    links(text, &["pull", "issues"], hosts)
+}
+
+/// `detect`, of links to these kinds of page only.
+fn links(text: &str, kinds: &[&str], hosts: &[String]) -> Vec<Reference> {
     let unwrapped = unwrap_slack_links(text);
     let mut found = Vec::new();
     for iri in Extractor::new().extract(&unwrapped) {
-        if let Some(reference) = as_github(&iri, hosts)
+        if let Some(reference) = as_github(&iri, kinds, hosts)
             && !found.contains(&reference)
         {
             found.push(reference);
@@ -279,6 +284,18 @@ impl Why {
         }
     }
 
+    /// Whether the command is about a GitHub issue, not a pull request.
+    fn on_issue(self) -> bool {
+        matches!(
+            self,
+            Why::IssueCreate
+                | Why::IssueView
+                | Why::IssueEdit
+                | Why::IssueComment
+                | Why::IssueReopen
+        )
+    }
+
     /// Whether the command made what it names, so only its output can say.
     pub fn creates(self) -> bool {
         matches!(self, Why::Create | Why::IssueCreate)
@@ -312,13 +329,13 @@ const GITHUB_COMMANDS: [(&str, Why); 13] = [
     ("gh pr create", Why::Create),
     ("gh issue create", Why::IssueCreate),
     ("gh pr view", Why::View),
+    ("gh issue view", Why::IssueView),
     ("gh pr checks", Why::Checks),
     ("gh pr ready", Why::Ready),
     ("gh pr merge", Why::Merge),
     ("gh pr edit", Why::Edit),
     ("gh pr comment", Why::Comment),
     ("gh pr review", Why::Reviewed),
-    ("gh issue view", Why::IssueView),
     ("gh issue edit", Why::IssueEdit),
     ("gh issue comment", Why::IssueComment),
     ("gh issue reopen", Why::IssueReopen),
@@ -394,10 +411,8 @@ pub fn touched(command: &str, output: &str, hosts: &[String]) -> Vec<(Reference,
 
     let ran: Vec<(Why, Vec<Word>)> = GITHUB_COMMANDS
         .iter()
-        .filter_map(|(verb, why)| {
-            let words = run(command, verb)?;
-            Some((pull_label(*why, &words)?, words))
-        })
+        .flat_map(|(verb, why)| runs(command, verb).map(|words| (*why, words)))
+        .filter_map(|(why, words)| Some((pull_label(why, &words)?, words)))
         .collect();
     for (why, words) in &ran {
         if why.creates() {
@@ -413,17 +428,20 @@ pub fn touched(command: &str, output: &str, hosts: &[String]) -> Vec<(Reference,
     // The output is the whole line's, read for the first verb only: once
     // `gh pr view` has printed a body, every URL after it is prose.
     match ran.first() {
-        // Everything new to the output is watched; it is the one made only
-        // when there is exactly one.
-        Some((create, _)) if create.creates() => {
-            let named = detect(command, hosts);
-            let made = created(command, output, hosts);
-            for reference in detect(output, hosts) {
-                if !named.contains(&reference) {
-                    let why = match made == Some(reference.clone()) {
-                        true => *create,
-                        false => Why::View,
-                    };
+        // Everything new to the output is watched; they are the ones made only
+        // when there are no more of them than commands that make one.
+        Some((why, _)) if why.creates() => {
+            for create in [Why::Create, Why::IssueCreate] {
+                let made = ran.iter().filter(|(why, _)| *why == create).count();
+                if made == 0 {
+                    continue;
+                }
+                let new = fresh(command, output, create, hosts);
+                let why = match new.len() <= made {
+                    true => create,
+                    false => Why::View,
+                };
+                for reference in new {
                     add(reference, why);
                 }
             }
@@ -440,9 +458,9 @@ pub fn touched(command: &str, output: &str, hosts: &[String]) -> Vec<(Reference,
                 && !arguments
                     .split_whitespace()
                     .any(|word| word == "$" || word.trim_start_matches('#').parse::<u64>().is_ok());
-            let acted_on = bare.then(|| created(command, output, hosts)).flatten();
-            for reference in detect(output, hosts) {
-                let why = match acted_on == Some(reference.clone()) {
+            let new = fresh(command, output, *why, hosts);
+            for reference in printed(output, *why, hosts) {
+                let why = match bare && new == [reference.clone()] {
                     true => *why,
                     false => Why::View,
                 };
@@ -454,7 +472,7 @@ pub fn touched(command: &str, output: &str, hosts: &[String]) -> Vec<(Reference,
         // Only the output: a push command never carries the pull request's
         // URL, and some remotes print it. When none does, `pushed` names the
         // branch and the hook looks it up.
-        for reference in detect(output, hosts) {
+        for reference in printed(output, Why::Push, hosts) {
             add(reference, Why::Push);
         }
     }
@@ -575,16 +593,24 @@ fn pull_label(why: Why, words: &[Word]) -> Option<Why> {
     kinds.next().is_none().then_some(*why)
 }
 
-/// The pull request `gh pr create` made: the one URL in the output that the
-/// command doesn't name, since nothing can link a pull request before it
-/// exists. `None` unless there is exactly one.
-fn created(command: &str, output: &str, hosts: &[String]) -> Option<Reference> {
+/// The links in a command's output that its verb may have printed: pull
+/// requests, or issues for a verb about those. Compilers and package managers
+/// print issue links in their own prose, and `gh` prints one alone on its line.
+fn printed(output: &str, why: Why, hosts: &[String]) -> Vec<Reference> {
+    if !why.on_issue() {
+        return links(output, &["pull"], hosts);
+    }
+    let alone = |line: &&str| !line.is_empty() && !line.contains(char::is_whitespace);
+    let lines: Vec<&str> = output.lines().map(str::trim).filter(alone).collect();
+    links(&lines.join("\n"), &["issues"], hosts)
+}
+
+/// `printed`, less everything the command named itself.
+fn fresh(command: &str, output: &str, why: Why, hosts: &[String]) -> Vec<Reference> {
     let named = detect(command, hosts);
-    let mut fresh = detect(output, hosts)
-        .into_iter()
-        .filter(|reference| !named.contains(reference));
-    let one = fresh.next()?;
-    fresh.next().is_none().then_some(one)
+    let mut new = printed(output, why, hosts);
+    new.retain(|reference| !named.contains(reference));
+    new
 }
 
 /// The words after `verb` where the shell runs it as a command, rather than
@@ -592,12 +618,12 @@ fn created(command: &str, output: &str, hosts: &[String]) -> Option<Reference> {
 /// `shell` defines it. A hook payload or commit message that mentions `gh pr
 /// view <url>` is not a command about that pull request. `None` too where its
 /// words can't be told apart.
-pub(crate) fn run(command: &str, verb: &str) -> Option<Vec<Word>> {
+fn run(command: &str, verb: &str) -> Option<Vec<Word>> {
     runs(command, verb).next()
 }
 
 /// `run`, for every time the line runs it.
-fn runs(command: &str, verb: &str) -> impl Iterator<Item = Vec<Word>> {
+pub(crate) fn runs(command: &str, verb: &str) -> impl Iterator<Item = Vec<Word>> {
     let verb: Vec<&str> = verb.split(' ').collect();
     shell::commands(command)
         .into_iter()
@@ -1102,13 +1128,13 @@ fn capped(output: &str) -> &str {
     &output[..limit]
 }
 
-fn as_github(iri: &iriq::Identifier, hosts: &[String]) -> Option<Reference> {
+fn as_github(iri: &iriq::Identifier, kinds: &[&str], hosts: &[String]) -> Option<Reference> {
     let host = iri.host.to_lowercase();
     if !hosts.iter().any(|h| h.to_lowercase() == host) {
         return None;
     }
     match iri.path_segments.as_slice() {
-        [owner, repo, kind, number, ..] if matches!(kind.as_str(), "pull" | "issues") => {
+        [owner, repo, kind, number, ..] if kinds.contains(&kind.as_str()) => {
             Some(Reference::github(&host, owner, repo, number.parse().ok()?))
         }
         _ => None,
@@ -1514,6 +1540,63 @@ mod touched_tests {
         // Closing one ends it, so there is nothing left to watch.
         assert!(names(&format!("gh issue close {url} -c 'like {other}'"), "").is_empty());
         assert!(names("gh issue list", url).is_empty());
+    }
+
+    #[test]
+    fn links_a_tool_prints_are_not_what_the_line_was_about() {
+        let lint = "warning: see issue #79813 <https://github.com/rust-lang/rust/issues/79813>\n\
+                    npm warn old: https://github.com/isaacs/node-glob/issues/499 for why\n";
+        let pushed = "To github.com:o/r.git\n   0d6376f..1a2b3c4  f -> f\n";
+        let pr = "https://github.com/o/r/pull/12\n";
+        let seen = |command: &str, output: &str| touched(command, output, &hosts());
+        assert_eq!(
+            seen("gh pr create --fill && cargo test", &format!("{pr}{lint}")),
+            [(Reference::github("github.com", "o", "r", 12), Why::Create)]
+        );
+        for command in ["cargo clippy && git push", "npm ci && git push"] {
+            assert_eq!(seen(command, &format!("{lint}{pushed}")), []);
+        }
+        for command in [
+            "gh pr edit 3 -R o/r --add-label x && cargo test",
+            "gh issue edit 3 -R o/r --add-label x && cargo test",
+        ] {
+            assert_eq!(names(command, lint), ["github.com/o/r#3"], "{command}");
+        }
+        assert_eq!(
+            names("gh pr merge 3 -R o/r && gh issue view 9 -R o/r", pr),
+            ["github.com/o/r#9", "github.com/o/r#3"],
+            "an issue's text is prose"
+        );
+    }
+
+    #[test]
+    fn everything_a_line_creates_is_its_own() {
+        let seen = |command: &str, output: &str| touched(command, output, &hosts());
+        let at = |number| Reference::github("github.com", "o", "r", number);
+        let issue = |n: u64| format!("https://github.com/o/r/issues/{n}\n");
+        let pr = "https://github.com/o/r/pull/10\n";
+        assert_eq!(
+            seen(
+                "gh issue create -t a -b b && gh pr create --fill",
+                &format!("{}{pr}", issue(9))
+            ),
+            [(at(10), Why::Create), (at(9), Why::IssueCreate)]
+        );
+        assert_eq!(
+            seen(
+                "gh issue create -t a -b b; gh issue create -t c -b d",
+                &format!("{}{}", issue(8), issue(9))
+            ),
+            [(at(8), Why::IssueCreate), (at(9), Why::IssueCreate)]
+        );
+    }
+
+    #[test]
+    fn every_run_of_a_verb_names_something() {
+        assert_eq!(
+            names("gh pr merge 3 -R o/r && gh pr merge 4 -R o/r", ""),
+            ["github.com/o/r#3", "github.com/o/r#4"]
+        );
     }
 
     #[test]

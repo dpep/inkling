@@ -571,7 +571,7 @@ fn run(cli: &Cli, counted: &mut Counted) -> Result<i32, String> {
                 mine: *mine,
                 session: present("--session", session.as_deref())?,
                 // One more than asked for, so the log can count cut-short searches.
-                limit: limit + 1,
+                limit: limit.saturating_add(1),
             };
             if let (Some(since), Some(until)) = (since, until)
                 && until <= since
@@ -2068,14 +2068,11 @@ fn keep_reading(
         beside.wake();
         beside.stopping()
     };
-    while !beside.stopping() {
-        match read(&stop) {
-            Ok(polled) if !polled.events.is_empty() => beside.wake(),
-            Ok(_) => {}
-            Err(error) => tracing::warn!(%error, "could not read watches"),
-        }
-        beside.nap(interval);
-    }
+    beside.rounds(interval, || match read(&stop) {
+        Ok(polled) if !polled.events.is_empty() => beside.wake(),
+        Ok(_) => {}
+        Err(error) => tracing::warn!(%error, "could not read watches"),
+    });
 }
 
 /// Which watches a `poll` reads.

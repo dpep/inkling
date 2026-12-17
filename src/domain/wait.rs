@@ -185,9 +185,17 @@ pub fn resolve(until: Until, observations: &[Observation], baseline: Option<Stat
                     _ if aggregate.is_terminal() => Resolution::Precluded,
                     _ => Resolution::Pending,
                 },
-                Until::Done if aggregate.is_terminal() => Resolution::Met,
+                // Not the aggregate: one closed reference makes that terminal.
+                Until::Done => match observations.iter().all(|o| o.state.is_terminal()) {
+                    true => Resolution::Met,
+                    false => Resolution::Pending,
+                },
                 Until::Reached(threshold) if aggregate >= threshold => Resolution::Met,
-                Until::Reached(_) if observations.iter().any(|o| o.issue) => Resolution::Precluded,
+                Until::Reached(threshold)
+                    if threshold > State::Open && observations.iter().any(|o| o.issue) =>
+                {
+                    Resolution::Precluded
+                }
                 // Terminal and still short of the mark: nothing that happens
                 // next can help. Falls straight out of the ordering rather
                 // than being a case anyone had to write down.
@@ -271,6 +279,27 @@ mod tests {
         assert_eq!(until(Until::Reached(State::Merged)), Resolution::Precluded);
         assert_eq!(until(Until::Checks), Resolution::Precluded);
         assert_eq!(until(Until::Done), Resolution::Pending);
+    }
+
+    #[test]
+    fn done_needs_every_reference_to_have_ended() {
+        let both = |a, b| resolve(Until::Done, &[seen(1, a), seen(2, b)], None);
+        assert_eq!(both(State::Closed, State::Open), Resolution::Pending);
+        assert_eq!(both(State::Merged, State::Draft), Resolution::Pending);
+        assert_eq!(both(State::Closed, State::Merged), Resolution::Met);
+    }
+
+    #[test]
+    fn an_open_issue_does_not_preclude_waiting_for_a_draft_to_open() {
+        let issue = Observation {
+            issue: true,
+            ..seen(1, State::Open)
+        };
+        let until = Until::Reached(State::Open);
+        let draft = [issue.clone(), seen(2, State::Draft)];
+        assert_eq!(resolve(until, &draft, None), Resolution::Pending);
+        let open = [issue, seen(2, State::Open)];
+        assert_eq!(resolve(until, &open, None), Resolution::Met);
     }
 
     #[test]

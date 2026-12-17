@@ -344,9 +344,11 @@ impl Watches {
                 failures: 0,
             });
         // Read without its thread, a reply showed no replies, so against that
-        // baseline every old one would be news.
+        // baseline every old one would be news. Read again at once, so that
+        // little is lost between the two.
         if entry.reference.learn(reference) {
             entry.seen = None;
+            entry.tried_at = None;
         }
         entry.deadline = entry.deadline.max(deadline);
         entry.stirred_at = Some(now);
@@ -2987,6 +2989,7 @@ mod tests {
 
         let mut watches = Watches::default();
         watches.watch(&slack(), "s-1", forever(), now());
+        watches.tried(&[slack()], now());
         watches.record(&[(slack(), seen_message())], now());
         watches.watch(&threaded, "s-1", forever(), now());
         assert_eq!(watches.watches.len(), 1);
@@ -2994,6 +2997,7 @@ mod tests {
         // Read without its thread, it could see no replies; every old one
         // would be news against that baseline.
         assert_eq!(stored(&watches).seen, None);
+        assert_eq!(stored(&watches).tried_at, None, "and is read again at once");
         watches.record(&[(slack(), seen_message())], now());
         assert_eq!(stored(&watches).seen, None, "nor one that was in flight");
 
