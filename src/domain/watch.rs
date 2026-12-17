@@ -14,7 +14,7 @@
 
 use crate::domain::model::{Reference, State};
 use crate::domain::wait::CheckState;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -364,11 +364,12 @@ pub enum Receipt {
         ts: String,
         emoji: String,
     },
-    /// A command that moves what it names along `axis` — a merge, a Jira
-    /// transition — named as the command named it.
+    /// A command that moves what it names along `axis` to `to` — a merge, a
+    /// Jira transition — named as the command named it.
     Moved {
         named: crate::domain::detect::Named,
         axis: Axis,
+        to: String,
     },
 }
 
@@ -491,25 +492,69 @@ pub struct Reacted {
     pub at: DateTime<Utc>,
 }
 
+/// A command that moves an axis, for as long as it may be moving it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Acted {
     pub axis: Axis,
-    pub at: DateTime<Utc>,
+    /// Where it moves it to, so nobody else's move while it runs is claimed.
+    /// Empty from a version 5 store, and then it claims nothing.
+    #[serde(default)]
+    pub to: String,
+    #[serde(alias = "at")]
+    pub began: DateTime<Utc>,
+    /// `None` while it runs, and for good when nothing will say it ended: a
+    /// command that was denied, or one left in the background.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<DateTime<Utc>>,
+    /// The tool call that ran it, so its end finds its beginning.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub call: String,
+}
+
+/// How long a command nobody saw end is taken to have run: the longest
+/// Claude Code lets a foreground one.
+pub const UNENDED_ACT: TimeDelta = TimeDelta::minutes(10);
+
+impl Acted {
+    fn over(&self) -> DateTime<Utc> {
+        self.ended.unwrap_or(self.began + UNENDED_ACT)
+    }
+}
+
+/// When a reading was taken. What it saw was so at some moment in between,
+/// and an `acli` or `claude -p` can make that a while.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Span {
+    pub began: DateTime<Utc>,
+    pub ended: DateTime<Utc>,
+}
+
+impl From<DateTime<Utc>> for Span {
+    fn from(at: DateTime<Utc>) -> Self {
+        Self {
+            began: at,
+            ended: at,
+        }
+    }
 }
 
 impl Receipts {
-    /// Whether a transition on `axis`, read at `at`, is one this reader made.
-    /// The same reading settles the act, so it accounts for one transition.
-    pub fn acted_on(&self, axis: Axis, at: DateTime<Utc>) -> bool {
-        self.acted.iter().any(|a| a.axis == axis && a.at <= at)
+    /// Whether a transition on `axis` to `to`, seen by `read`, is one this
+    /// reader made: a command of its own leads there, and had begun by the
+    /// time the reading ended. One that was over
+    /// before the last reading began is gone already (`settle`).
+    pub fn acted_on(&self, axis: Axis, to: &str, read: Span) -> bool {
+        // Jira takes a status in any case.
+        let leads = |a: &Acted| a.axis == axis && a.to.eq_ignore_ascii_case(to);
+        self.acted.iter().any(|a| leads(a) && a.began <= read.ended)
     }
 
-    /// Forget what a reading taken at `at` already reflects. A reaction that
+    /// Forget what a reading begun at `at` already reflects. A reaction that
     /// moved no count was a duplicate Slack ignored, and an act that moved
     /// nothing failed or only queued; neither may claim somebody else's.
     pub fn settle(&mut self, at: DateTime<Utc>) {
         self.reacted.retain(|r| r.at > at);
-        self.acted.retain(|a| a.at > at);
+        self.acted.retain(|a| a.over() > at);
     }
 
     pub fn is_empty(&self) -> bool {

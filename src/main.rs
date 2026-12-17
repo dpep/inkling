@@ -214,7 +214,7 @@ enum Command {
     },
     /// Claude Code's side of the wiring: reads a hook payload on stdin.
     ///
-    /// Four one-line commands in settings.json instead of shell that picks
+    /// One-line commands in settings.json instead of shell that picks
     /// the session id out of JSON. A hook never fails a session — whatever
     /// goes wrong, this logs it and exits 0 saying nothing.
     Hook {
@@ -311,6 +311,8 @@ enum HookEvent {
     SessionEnd,
     /// UserPromptSubmit — print anything the push didn't deliver.
     Prompt,
+    /// PreToolUse — note a merge or transition the session is about to make.
+    PreTool,
     /// PostToolUse, PostToolUseFailure — watch what the session just touched.
     PostTool,
 }
@@ -321,6 +323,7 @@ impl HookEvent {
             HookEvent::SessionStart => "session-start",
             HookEvent::SessionEnd => "session-end",
             HookEvent::Prompt => "prompt",
+            HookEvent::PreTool => "pre-tool",
             HookEvent::PostTool => "post-tool",
         }
     }
@@ -1563,6 +1566,8 @@ struct HookInput {
     #[serde(default)]
     tool_name: String,
     #[serde(default)]
+    tool_use_id: String,
+    #[serde(default)]
     tool_input: serde_json::Value,
     #[serde(default)]
     tool_response: serde_json::Value,
@@ -1579,6 +1584,12 @@ impl HookInput {
     /// last command does, whatever the ones before it got done.
     fn failed(&self) -> bool {
         !self.error.is_empty()
+    }
+
+    /// Whether the command is still running: the hook for one sent to the
+    /// background fires as it starts (recorded with 2.1.351).
+    fn in_background(&self) -> bool {
+        !field(&self.tool_response, "backgroundTaskId").is_empty()
     }
 }
 
@@ -1737,6 +1748,7 @@ fn hook(event: HookEvent, config: &Config, common: &Common) -> Result<(), String
             unsubscribe(&input.session_id, common, false)?;
             Ok(())
         }
+        HookEvent::PreTool => pre_tool(&input, config, common),
         HookEvent::PostTool => {
             revive(&input.session_id, config, common);
             post_tool(&input, config, common)
@@ -1883,9 +1895,7 @@ fn noticed(input: &HookInput, config: &Config) -> Noticed {
     }
     let posted = slack::posted_via_api(command, stdout);
     let mut receipts: Vec<_> = posted.iter().filter_map(slack::receipt).collect();
-    receipts.extend(detect::acted(command, &config.github.hosts, || {
-        current_branch(&input.cwd)
-    }));
+    receipts.extend(moved(input, config, false));
     touched.extend(posted.map(|r| (r, Why::ChatPost)));
     Noticed {
         touched,
@@ -1906,6 +1916,42 @@ fn prints_alone(
             !line.contains(char::is_whitespace)
                 && inkling::domain::detect::detect(line, hosts) == [reference.clone()]
         })
+}
+
+/// The merges and transitions a Bash command makes, or is about to.
+fn moved(
+    input: &HookInput,
+    config: &Config,
+    about_to: bool,
+) -> Vec<inkling::domain::watch::Receipt> {
+    use inkling::domain::detect;
+    let command = field(&input.tool_input, "command");
+    if input.tool_name != "Bash" || !detect::worth_reading(command) {
+        return Vec::new();
+    }
+    detect::acted(command, &config.github.hosts, || {
+        // Read before the line has run, the branch is still the one it leaves.
+        let early = about_to && detect::changes_branch(command);
+        (!early).then(|| current_branch(&input.cwd)).flatten()
+    })
+}
+
+/// Note a merge or transition before it happens. By the time `post-tool` runs
+/// a poll can have seen it and pushed it, and a merge on the current branch
+/// has deleted the branch that named it.
+fn pre_tool(input: &HookInput, config: &Config, common: &Common) -> Result<(), String> {
+    let receipts = moved(input, config, true);
+    if receipts.is_empty() || input.tool_use_id.is_empty() {
+        return Ok(());
+    }
+    let clock = SystemClock;
+    let watches = watch_store(common);
+    let owner = reader(None, &input.session_id, &watches.read());
+    watches
+        .update(clock.now(), |file| {
+            file.running(&owner, &receipts, &input.tool_use_id, clock.now())
+        })
+        .map_err(|e| e.to_string())
 }
 
 /// What recall keeps of a tool call: what the session did with each thing it
@@ -2035,6 +2081,7 @@ const CURRENT_BRANCH_BUDGET: std::time::Duration = std::time::Duration::from_sec
 /// request for, is looked up.
 fn post_tool(input: &HookInput, config: &Config, common: &Common) -> Result<(), String> {
     use inkling::domain::detect;
+    use inkling::domain::watch::Receipt;
     let Noticed {
         touched,
         pushed,
@@ -2061,8 +2108,20 @@ fn post_tool(input: &HookInput, config: &Config, common: &Common) -> Result<(), 
                 fresh.push((reference.clone(), *why));
             }
         }
+        let call = input.tool_use_id.as_str();
+        let known = !call.is_empty();
+        if known {
+            // What `pre-tool` couldn't note: the watch is new, or that hook
+            // isn't installed.
+            file.running(&owner, &receipts, call, clock.now());
+        }
         for receipt in &receipts {
-            file.receipt(&owner, receipt, clock.now());
+            if !(known && matches!(receipt, Receipt::Moved { .. })) {
+                file.receipt(&owner, receipt, clock.now());
+            }
+        }
+        if !call.is_empty() && !input.in_background() {
+            file.ran(&owner, call, clock.now());
         }
         let (stirred, unknown) = file.stir_pushed(&pushed, &owner, deadline, clock.now());
         (fresh, stirred, unknown)
@@ -4144,6 +4203,7 @@ mod tests {
                     repo: None
                 },
                 axis: inkling::domain::watch::Axis::State,
+                to: "merged".into(),
             }]
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -4163,6 +4223,75 @@ mod tests {
     }
 
     #[test]
+    fn every_act_on_a_line_is_noted_without_the_pre_tool_hook() {
+        let dir = std::env::temp_dir().join(format!("inkling-acts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |name: &str| dir.join(name).display().to_string();
+        let cli = <super::Cli as clap::Parser>::try_parse_from([
+            "inkling",
+            "status",
+            "--watches",
+            &file("watches.json"),
+            "--state",
+            &file("state.json"),
+        ])
+        .unwrap();
+        let store = super::watch_store(&cli.common);
+        let owner = super::reader(None, "s", &store.read());
+        let now = Utc::now();
+        store
+            .update(now, |watches| {
+                for key in ["AI-1", "AI-2"] {
+                    let issue = inkling::domain::model::Reference::JiraIssue { key: key.into() };
+                    watches.watch(&issue, &owner, now + TimeDelta::hours(1), now);
+                }
+            })
+            .unwrap();
+        let input = tool_call(serde_json::json!({
+            "session_id": "s",
+            "tool_name": "Bash",
+            "tool_use_id": "call-1",
+            "tool_input": {"command": "acli jira workitem transition --key AI-1,AI-2 --status Done"},
+            "tool_response": {"stdout": "", "stderr": ""}
+        }));
+        super::post_tool(&input, &Config::default(), &cli.common).unwrap();
+
+        let watches = store.read().watches;
+        let acts: Vec<usize> = watches
+            .values()
+            .map(|watch| watch.receipts.values().map(|mine| mine.acted.len()).sum())
+            .collect();
+        assert_eq!(acts, [1, 1]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_branch_a_line_leaves_is_not_the_one_it_merges() {
+        let about_to = |command: &str| {
+            let input = tool_call(serde_json::json!({
+                "session_id": "s",
+                "tool_name": "Bash",
+                // This checkout, whose branch doesn't matter: any is wrong.
+                "cwd": env!("CARGO_MANIFEST_DIR"),
+                "tool_input": {"command": command}
+            }));
+            super::moved(&input, &Config::default(), true)
+        };
+        for command in [
+            "git checkout fix-it && gh pr merge --squash",
+            "git switch fix-it; gh pr merge",
+            "gh pr checkout 46 && gh pr merge",
+        ] {
+            let early = about_to(command);
+            assert!(early.is_empty(), "{command}: {early:?}");
+        }
+        let named = "git switch main && gh pr merge 45";
+        let early = about_to(named);
+        assert_eq!(early.len(), 1);
+    }
+
+    #[test]
     fn a_merge_is_a_receipt_though_a_later_command_failed() {
         use inkling::domain::detect::Named;
         let merged = noticed(
@@ -4177,6 +4306,7 @@ mod tests {
                     repo: None
                 },
                 axis: inkling::domain::watch::Axis::State,
+                to: "merged".into(),
             }]
         );
     }

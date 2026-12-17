@@ -16,7 +16,7 @@ use crate::adapters::lock::FileLock;
 use crate::adapters::watches_json::{Seen, Watch, WatchStore, Watches};
 use crate::domain::model::Reference;
 use crate::domain::slack::ts_key;
-use crate::domain::watch::{Actors, Event, Sighting, Standing};
+use crate::domain::watch::{Actors, Event, Sighting, Span, Standing};
 use crate::ports::{Clock, IssueProvider, MessageProvider, RefError, StatusProvider, StoreError};
 use crate::recall::Recall;
 use chrono::{DateTime, TimeDelta, Utc};
@@ -235,7 +235,8 @@ impl Poller<'_> {
     }
 
     /// Read `references` and record what came back, stamped with when the
-    /// read began: the reading can't be older than that.
+    /// read began, which it can't be older than, and when it ended, which it
+    /// can't be newer than.
     fn read_and_record(
         &self,
         references: &[Reference],
@@ -244,9 +245,13 @@ impl Poller<'_> {
         let read_at = self.clock.now();
         let mut gone = Vec::new();
         let read = self.sightings(references, &mut polled.failures, &mut gone);
-        let events = self.store.update(self.clock.now(), |watches| {
+        let span = Span {
+            began: read_at,
+            ended: self.clock.now(),
+        };
+        let events = self.store.update(span.ended, |watches| {
             watches.tried(references, read_at);
-            let mut events = watches.record(&read, read_at);
+            let mut events = watches.record(&read, span);
             events.extend(watches.gone(&gone, read_at));
             events
         })?;
@@ -1395,6 +1400,43 @@ mod tests {
             (self.on_read)();
             self.inner.read(keys)
         }
+    }
+
+    #[test]
+    fn a_transition_made_during_a_read_is_the_reader_s_own() {
+        // A poll began, then the session ran `acli … transition`, and the
+        // poll's `acli` saw the new status first.
+        use crate::domain::detect::Named;
+        use crate::domain::watch::Axis;
+        let h = Harness::new("mid-read");
+        h.jira.set("AI-1", "To Do", Category::New);
+        h.watch(&issue("AI-1"));
+        h.poll();
+        h.jira.set("AI-1", "In Review", Category::Indeterminate);
+
+        let moved = [crate::domain::watch::Receipt::Moved {
+            named: Named::Reference(issue("AI-1")),
+            axis: Axis::Status,
+            to: "in review".into(),
+        }];
+        let jira = IssueSpy {
+            inner: &h.jira,
+            on_read: Box::new(|| {
+                h.clock.advance(TimeDelta::seconds(1));
+                let now = h.clock.now();
+                h.store
+                    .update(now, |w| w.running("test", &moved, "call-1", now))
+                    .unwrap();
+                h.clock.advance(TimeDelta::seconds(2));
+            }),
+        };
+        let polled = Poller {
+            jira: &jira,
+            ..h.poller()
+        }
+        .poll(TimeDelta::zero(), "test")
+        .unwrap();
+        assert_eq!(polled.events[0].receipt_for, ["test".to_string()].into());
     }
 
     #[test]

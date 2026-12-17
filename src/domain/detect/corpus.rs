@@ -31,7 +31,7 @@ fn reading(command: &str, output: &str) -> String {
     }
     for receipt in acted(command, &hosts, || Some("current".into())) {
         let line = match receipt {
-            Receipt::Moved { named, axis } => match named {
+            Receipt::Moved { named, axis, .. } => match named {
                 Named::Reference(reference) => format!("{axis:?} {}", reference.key()),
                 Named::Number { number, repo } => format!("{axis:?} #{number} in {repo:?}"),
                 Named::Branch { branch, repo } => format!("{axis:?} branch {branch} in {repo:?}"),

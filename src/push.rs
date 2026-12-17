@@ -1284,6 +1284,7 @@ mod tests {
                 repo: None,
             },
             axis: Axis::State,
+            to: "merged".into(),
         };
         watches.receipt("s", &merged, now());
         moved(&mut watches, State::Merged);

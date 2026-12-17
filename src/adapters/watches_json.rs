@@ -14,10 +14,11 @@
 
 use crate::adapters::lock::FileLock;
 use crate::adapters::session_socket::SessionAddress;
-use crate::domain::detect::Pushed;
+use crate::domain::detect::{Named, Pushed};
 use crate::domain::model::Reference;
 use crate::domain::watch::{
-    Acted, Axis, Event, Head, Reacted, Receipt, Receipts, Sighting, Standing, reading, replied,
+    Acted, Axis, Event, Head, Reacted, Receipt, Receipts, Sighting, Span, Standing, reading,
+    replied,
 };
 use crate::ports::StoreError;
 use chrono::{DateTime, TimeDelta, Utc};
@@ -32,7 +33,7 @@ use std::path::{Path, PathBuf};
 /// an older build refuses a newer file rather than parse what it can and save
 /// back less (docs/watching.md, "An older build meets a newer store").
 /// `tests::stored_shape` stops compiling when the shape moves.
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
 
 /// The reader a person at a terminal is. Every watch has an owner and every
 /// read names one, so there is one rule rather than an owned path and an
@@ -389,16 +390,18 @@ impl Watches {
     /// names. A post also counts as told, so no watch of the reader's, even a
     /// later one, tells it as a reply.
     pub fn receipt(&mut self, owner: &str, receipt: &Receipt, at: DateTime<Utc>) {
-        if let Receipt::Moved { named, axis } = receipt {
-            // Exactly one of the reader's own watches, or none: a receipt on
-            // the wrong pull request would swallow news it was owed.
-            let mut named = self.watches.values_mut().filter(|watch| {
-                watch.owners.contains(owner) && named.names(&watch.reference, watch.head.as_ref())
-            });
-            if let (Some(watch), None) = (named.next(), named.next()) {
-                let mine = watch.receipts.entry(owner.to_string()).or_default();
-                mine.acted.push(Acted { axis: *axis, at });
-            }
+        if let Receipt::Moved { named, axis, to } = receipt {
+            self.act(
+                owner,
+                named,
+                Acted {
+                    axis: *axis,
+                    to: to.clone(),
+                    began: at,
+                    ended: Some(at),
+                    call: String::new(),
+                },
+            );
             return;
         }
         if let Receipt::Posted { channel, ts } = receipt {
@@ -438,6 +441,58 @@ impl Watches {
                     at,
                 }),
                 Receipt::Moved { .. } => unreachable!("handled above"),
+            }
+        }
+    }
+
+    /// Note a command that moves what it names.
+    fn act(&mut self, owner: &str, named: &Named, act: Acted) {
+        // Exactly one of the reader's own watches, or none: a receipt on
+        // the wrong pull request would swallow news it was owed.
+        let mut named = self.watches.values_mut().filter(|watch| {
+            watch.owners.contains(owner) && named.names(&watch.reference, watch.head.as_ref())
+        });
+        if let (Some(watch), None) = (named.next(), named.next()) {
+            let mine = watch.receipts.entry(owner.to_string()).or_default();
+            mine.acted.push(act);
+        }
+    }
+
+    /// Note that tool call `call` is running these, so a reading that sees
+    /// what they did before they finish knows whose it was. Once per call: the
+    /// second hook to say so knows less, since a merge may have deleted the
+    /// branch that named it.
+    pub fn running(&mut self, owner: &str, receipts: &[Receipt], call: &str, at: DateTime<Utc>) {
+        let mut noted = self
+            .watches
+            .values()
+            .filter_map(|watch| watch.receipts.get(owner))
+            .flat_map(|mine| &mine.acted);
+        if noted.any(|act| act.call == call) {
+            return;
+        }
+        for receipt in receipts {
+            if let Receipt::Moved { named, axis, to } = receipt {
+                let act = Acted {
+                    axis: *axis,
+                    to: to.clone(),
+                    began: at,
+                    ended: None,
+                    call: call.to_string(),
+                };
+                self.act(owner, named, act);
+            }
+        }
+    }
+
+    /// Note that tool call `call` is over, wherever `running` noted it.
+    pub fn ran(&mut self, owner: &str, call: &str, at: DateTime<Utc>) {
+        for watch in self.watches.values_mut() {
+            let mine = watch.receipts.get_mut(owner);
+            for act in mine.into_iter().flat_map(|mine| &mut mine.acted) {
+                if act.call == call {
+                    act.ended = Some(at);
+                }
             }
         }
     }
@@ -627,16 +682,18 @@ impl Watches {
     /// The one place events are created. A finished reference drops its watch
     /// after its last event is recorded — nothing follows merged, or Done.
     ///
-    /// `observed_at` is when the readings were taken, not when they are being
-    /// written. Two pollers overlapping would otherwise let the slower one's
+    /// `read` is when the readings were taken, not when they are being
+    /// written, and each is stamped with when it began. Two pollers overlapping would otherwise let the slower one's
     /// older reading land last and report a pull request moving backwards;
     /// stamping each reading with its own time makes that impossible rather
     /// than rare.
     pub fn record(
         &mut self,
         sightings: &[(Reference, Sighting)],
-        observed_at: DateTime<Utc>,
+        read: impl Into<Span>,
     ) -> Vec<Event> {
+        let span = read.into();
+        let observed_at = span.began;
         let mut fresh = Vec::new();
         for (reference, sighting) in sightings {
             let key = reference.key();
@@ -709,7 +766,7 @@ impl Watches {
                     .iter()
                     .filter(|reader| {
                         let acted = watch.receipts.get(*reader);
-                        acted.is_some_and(|mine| mine.acted_on(moved.axis, observed_at))
+                        acted.is_some_and(|mine| mine.acted_on(moved.axis, &moved.to, span))
                             || moved.made.by(watch.receipts.get_mut(*reader))
                     })
                     .cloned()
@@ -2304,7 +2361,7 @@ mod tests {
     /// pattern. (`SessionAddress` keeps its fields private; it changes rarely.)
     #[allow(dead_code)]
     fn stored_shape(file: Watches, standing: Standing, axis: Axis, reference: Reference) {
-        const _: () = assert!(VERSION == 5, "update the patterns below for this version");
+        const _: () = assert!(VERSION == 6, "update the patterns below for this version");
         let Watches {
             version: _,
             watches,
@@ -2332,7 +2389,14 @@ mod tests {
                     acted,
                 } = receipt;
                 for crate::domain::watch::Reacted { emoji: _, at: _ } in reacted {}
-                for crate::domain::watch::Acted { axis: _, at: _ } in acted {}
+                for crate::domain::watch::Acted {
+                    axis: _,
+                    to: _,
+                    began: _,
+                    ended: _,
+                    call: _,
+                } in acted
+                {}
             }
             let _ = seen.map(
                 |Seen {
@@ -2900,11 +2964,15 @@ mod tests {
     }
 
     fn moved(named: Named) -> Receipt {
-        let axis = match named {
-            Named::Reference(Reference::JiraIssue { .. }) => Axis::Status,
-            _ => Axis::State,
+        let (axis, to) = match named {
+            Named::Reference(Reference::JiraIssue { .. }) => (Axis::Status, "In Review"),
+            _ => (Axis::State, "merged"),
         };
-        Receipt::Moved { named, axis }
+        Receipt::Moved {
+            named,
+            axis,
+            to: to.into(),
+        }
     }
 
     fn merge(number: u64) -> Receipt {
@@ -2973,6 +3041,75 @@ mod tests {
         );
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].receipt_for, ["s-1".to_string()].into());
+    }
+
+    /// A reading begun and ended this many seconds in.
+    fn span(began: i64, ended: i64) -> Span {
+        Span {
+            began: now() + TimeDelta::seconds(began),
+            ended: now() + TimeDelta::seconds(ended),
+        }
+    }
+
+    #[test]
+    fn a_transition_seen_while_its_command_ran_is_its_reader_s() {
+        // The reading can begin before the command, and end before it does.
+        let at = |n| now() + TimeDelta::seconds(n);
+        let mut watches = watching(State::Open);
+        watches.running("s-1", &[merge(3)], "call-1", at(5));
+        let approved = watches.record(&[(pr(3), seen_pull(State::Approved, None))], span(4, 6));
+        assert!(
+            approved[0].receipt_for.is_empty(),
+            "a merge approves nothing"
+        );
+        let merged = watches.record(&[(pr(3), seen_pull(State::Merged, None))], span(7, 8));
+        assert_eq!(merged[0].receipt_for, ["s-1".to_string()].into());
+    }
+
+    #[test]
+    fn the_second_hook_for_a_call_adds_nothing_and_ends_it() {
+        let at = |n| now() + TimeDelta::seconds(n);
+        let mut watches = watching(State::Open);
+        watches.watch(&pr(4), "s-1", forever(), now());
+        watches.running("s-1", &[merge(3)], "call-1", at(5));
+        // What names the current branch now names another pull request.
+        watches.running("s-1", &[merge(4)], "call-1", at(9));
+        watches.ran("s-1", "call-1", at(9));
+        assert!(watches.watches[&pr(4).key()].receipts.is_empty());
+        let acted = &watches.watches[&pr(3).key()].receipts["s-1"].acted;
+        assert_eq!(acted.len(), 1);
+        assert_eq!(acted[0].ended, Some(at(9)));
+    }
+
+    #[test]
+    fn a_command_begun_after_a_reading_ended_didn_t_make_what_it_saw() {
+        let mut watches = watching(State::Open);
+        let later = now() + TimeDelta::seconds(9);
+        watches.running("s-1", &[merge(3)], "call-1", later);
+        let events = watches.record(&[(pr(3), seen_pull(State::Approved, None))], span(4, 8));
+        assert!(events[0].receipt_for.is_empty());
+    }
+
+    #[test]
+    fn a_command_nobody_saw_end_claims_nothing_once_it_must_be_over() {
+        // Denied at its prompt, so no hook says it ended.
+        let later = |d: TimeDelta| now() + d;
+        let mut watches = watching(State::Open);
+        watches.running("s-1", &[merge(3)], "call-1", now());
+        let open = [(pr(3), seen_pull(State::Open, None))];
+        watches.record(&open, later(TimeDelta::minutes(1)));
+        assert!(!watches.watches[&pr(3).key()].receipts.is_empty());
+        watches.record(&open, later(crate::domain::watch::UNENDED_ACT));
+        assert!(watches.watches[&pr(3).key()].receipts.is_empty());
+    }
+
+    #[test]
+    fn a_version_5_act_is_read_and_claims_nothing() {
+        let act: Acted = serde_json::from_value(
+            serde_json::json!({"axis": "state", "at": "2026-12-16T18:44:27Z"}),
+        )
+        .unwrap();
+        assert_eq!((act.ended, act.to.as_str()), (None, ""));
     }
 
     #[test]

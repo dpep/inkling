@@ -5,7 +5,7 @@
 //! why repo roots, `/issues/7`, and `/commit/<sha>` need no rejection rules:
 //! they simply don't match.
 
-use crate::domain::model::Reference;
+use crate::domain::model::{Reference, State};
 use crate::domain::watch::{Axis, Head, Receipt};
 use iriq::Extractor;
 
@@ -604,6 +604,9 @@ struct Move {
     needs: &'static [&'static str],
     /// Any of these means nothing moves now.
     refuses: &'static [&'static str],
+    /// The state it leads to, or the first of `unless` whose flag is given.
+    to: State,
+    unless: &'static [(&'static str, State)],
 }
 
 const REPO: [&str; 2] = ["-R", "--repo"];
@@ -627,30 +630,40 @@ const MOVES: [Move; 5] = [
         needs: &[],
         // The merge happens later, unseen; that push is the useful one.
         refuses: &["--auto", "--disable-auto"],
+        to: State::Merged,
+        unless: &[],
     },
     Move {
         verb: "gh pr close",
         values: &["-R", "--repo", "-c", "--comment"],
         needs: &[],
         refuses: &[],
+        to: State::Closed,
+        unless: &[],
     },
     Move {
         verb: "gh pr reopen",
         values: &["-R", "--repo", "-c", "--comment"],
         needs: &[],
         refuses: &[],
+        to: State::Open,
+        unless: &[],
     },
     Move {
         verb: "gh pr ready",
         values: &["-R", "--repo"],
         needs: &[],
         refuses: &[],
+        to: State::Open,
+        unless: &[("--undo", State::Draft)],
     },
     Move {
         verb: "gh pr review",
         values: &["-R", "--repo", "-b", "--body", "-F", "--body-file"],
         needs: &["-a", "--approve", "-r", "--request-changes"],
         refuses: &[],
+        to: State::Approved,
+        unless: &[("-r", State::Open), ("--request-changes", State::Open)],
     },
 ];
 
@@ -658,8 +671,8 @@ const TRANSITION: &str = "acli jira workitem transition";
 
 /// The commands that move what they name, each a receipt for that axis: a
 /// Jira transition for each `--key`, a `gh pr` verb for the one pull request
-/// it names. A name that isn't plain — two of them, an unclosed quote — is no
-/// receipt, so the news is told.
+/// it names. A name or a status that isn't plain — two of them, an unclosed
+/// quote, a variable — is no receipt, so the news is told.
 pub fn acted(
     command: &str,
     hosts: &[String],
@@ -719,30 +732,55 @@ pub fn acted(
             [arg] => pull_request(arg, repo, hosts),
             _ => continue,
         };
+        let to = step
+            .unless
+            .iter()
+            .find(|(flag, _)| given(&[flag]))
+            .map_or(step.to, |(_, to)| *to);
         found.push(Receipt::Moved {
             named,
             axis: Axis::State,
+            to: to.to_string(),
         });
     }
-    if let Some(words) = run(command, TRANSITION) {
-        let mut words = words.iter().map(Word::literal);
-        while let Some(word) = words.next() {
-            let keys = match word.and_then(|word| word.split_once('=')) {
-                Some(("--key" | "-k", keys)) => keys,
-                _ if matches!(word, Some("--key" | "-k")) => {
-                    words.next().flatten().unwrap_or_default()
-                }
-                _ => continue,
-            };
-            for key in keys.split(',').filter_map(|key| parse_jira(key.trim())) {
-                found.push(Receipt::Moved {
-                    named: Named::Reference(key),
-                    axis: Axis::Status,
-                });
-            }
+    if let Some(words) = run(command, TRANSITION)
+        && let Some(to) = value_of(&words, &["--status", "-s"])
+        && let Some(keys) = value_of(&words, &["--key", "-k"])
+    {
+        for key in keys.split(',').filter_map(|key| parse_jira(key.trim())) {
+            found.push(Receipt::Moved {
+                named: Named::Reference(key),
+                axis: Axis::Status,
+                to: to.to_string(),
+            });
         }
     }
     found
+}
+
+/// The plain value given to a flag spelled any of these ways.
+fn value_of<'a>(words: &'a [Word], flags: &[&str]) -> Option<&'a str> {
+    let mut words = words.iter().map(Word::literal);
+    while let Some(word) = words.next() {
+        match word.map(|word| word.split_once('=').unwrap_or((word, ""))) {
+            Some((flag, value)) if flags.contains(&flag) => {
+                return match value {
+                    "" => words.next().flatten(),
+                    value => Some(value),
+                };
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Whether a command moves the shell to another branch, so the one checked
+/// out as it starts isn't the one a later `gh pr merge` means.
+pub fn changes_branch(command: &str) -> bool {
+    ["git checkout", "git switch", "gh pr checkout"]
+        .iter()
+        .any(|verb| run(command, verb).is_some())
 }
 
 /// What `gh pr` takes as a pull request: a URL, a number, or a head branch.
@@ -1787,7 +1825,7 @@ mod acted_tests {
         acted(command, &hosts, || Some("current".into()))
             .into_iter()
             .map(|receipt| match receipt {
-                Receipt::Moved { named, axis } => {
+                Receipt::Moved { named, axis, .. } => {
                     let want = match named {
                         Named::Reference(Reference::JiraIssue { .. }) => Axis::Status,
                         _ => Axis::State,
@@ -1888,9 +1926,37 @@ mod acted_tests {
             "cat <<END\ngh pr merge 3\nEND",
             "acli jira workitem view AI-1",
             "acli jira workitem transition --jql 'project = AI' --status Done",
+            "acli jira workitem transition --key AI-1 --status \"$STATUS\"",
             "gh pr view 3",
         ] {
             assert_eq!(acted_on(command), [], "{command}");
+        }
+    }
+
+    #[test]
+    fn a_receipt_says_where_its_command_leads() {
+        for (command, want) in [
+            ("gh pr merge 3", "merged"),
+            ("gh pr close 3", "closed"),
+            ("gh pr reopen 3", "open"),
+            ("gh pr ready 3", "open"),
+            ("gh pr ready 3 --undo", "draft"),
+            ("gh pr review 3 --approve", "approved"),
+            ("gh pr review 3 -r -b no", "open"),
+            (
+                "acli jira workitem transition --key AI-1 --status 'In Review' --yes",
+                "In Review",
+            ),
+            (
+                "acli jira workitem transition --status=Done -k AI-1",
+                "Done",
+            ),
+        ] {
+            let found = acted(command, &[], || None);
+            assert!(
+                matches!(found.as_slice(), [Receipt::Moved { to, .. }] if to == want),
+                "{command}: {found:?}"
+            );
         }
     }
 
