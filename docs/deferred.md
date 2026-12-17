@@ -28,11 +28,13 @@ act](watching.md#observe-never-act) — argue it there first.
 `acli` or Slack-send hook matches in thirteen days of one machine's logs, and
 Slack is the largest source of upkeep (about 2.4k lines). Both stay: they are
 used regularly on another machine, which these logs can't see. Local logs
-are one machine's view; a zero there proves nothing about the others.
+are one machine's view; a zero there proves nothing about the others. Jira has
+been read on this one too since 2026-12-16, while testing Inkling on itself.
 
-**Revisit when** the per-command `ran` log line (and the per-tick
-`slack=`/`jira=` read counts) show no use on every machine that runs
-Inkling for a month.
+**Revisit when** the per-command `ran` log line (and the `slack=`/`jira=`
+counts on each `polled watches`) show no use on any machine that runs Inkling,
+in two looks a month apart. Logs are kept 14 days, so one look can't cover a
+month.
 
 ## Tuning how often a watch is read
 

@@ -494,7 +494,7 @@ token_command = "gh auth token"   # or token_env = "GITHUB_TOKEN"
 [serve]
 # interval = "15s"      # the shortest nap; otherwise it sleeps until a watch is due
 # idle_after = "5m"     # how long with nothing to do before it stands down
-# max_lifetime = "24h"  # so a rebuilt binary eventually gets picked up
+# max_lifetime = "24h"  # how long one process runs before a fresh one takes over
 ```
 
 Slack needs no config. Two optional settings, for when the defaults don't fit:

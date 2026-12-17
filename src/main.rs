@@ -268,7 +268,7 @@ enum Command {
         /// Only what this session did; a prefix of its id will do.
         #[arg(long, conflicts_with = "mine")]
         session: Option<String>,
-        /// At most this many results; says so on stderr when there were more.
+        /// At most this many results.
         #[arg(long, default_value_t = 50,
               value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..))]
         limit: usize,
@@ -374,7 +374,7 @@ token_command = "gh auth token"   # or token_env = "GITHUB_TOKEN"
 [serve]
 # interval = "15s"      # the shortest nap; otherwise it sleeps until a watch is due
 # idle_after = "5m"     # how long with nothing to do before it stands down
-# max_lifetime = "24h"  # so a rebuilt binary eventually gets picked up
+# max_lifetime = "24h"  # how long one process runs before a fresh one takes over
 "##;
 
 fn main() {

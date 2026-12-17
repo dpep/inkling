@@ -228,11 +228,12 @@ the same reduced set, so the state and the check it names can't disagree.
   whole job — and a rule that only ever downgrades red is one sentence rather
   than a second opinion on everything.
 - **What can't be read can't clear a check.** No contexts, more of them than
-  the page held, or one this query doesn't select — a legacy commit status
-  arrives with neither name nor conclusion — and the rollup's own `FAILURE`
-  stands. Three cases, one reason, and the conservative way to be wrong: a
-  missed red costs more than a late one. Repositories still on legacy commit
-  statuses keep exactly the behavior they had.
+  the page held, or one that is neither a check run nor a commit status, and
+  the rollup's own `FAILURE` stands. Three cases, one reason, and the
+  conservative way to be wrong: a missed red costs more than a late one.
+- **A commit status is a check like any other.** GitHub keeps only the newest
+  per context, so each is its own newest run; red, pending and its name are
+  read from it as they are from a check run.
 - **The page went from 20 contexts to 100.** Superseded runs occupy slots, and
   20 was already short of real pull requests — home-assistant/core carries 35
   to 48. Measured the same day: a 3-reference batch is one rate-limit point at
@@ -580,9 +581,8 @@ is the count it needs.
   it has watched anything. Found by running it, not by reading it.
 - **The failing check's name rides along.** Measured 2026-09-20: a
   three-reference batch costs **one** rate-limit point with the rollup's
-  contexts or without them, so it is free — same request, same point. Only the
-  `CheckRun` half of the union is parsed, so a repository still on legacy
-  commit statuses reports red with no name, as before.
+  contexts or without them, so it is free — same request, same point. A check
+  run gives its `name`, a commit status its `context`.
 - **`acli` was kept as the Jira substrate** — it is installed and
   authenticated, and the alternative is a token this tool would own and have
   to protect for a read it gets for free. See the gap below.
@@ -1661,9 +1661,6 @@ How rows get there:
   one. If Claude Code ever reports that a message was accepted, a cursor
   could advance on *that* rather than on the write, and the cost above
   disappears rather than being traded.
-- **An event for a reference that stopped being readable.** A watch on a typo
-  or a deleted PR polls quietly until its TTL. `watch` reports a typo at
-  registration and doesn't keep it, which is where a typo is actually caught.
 - **Batched Jira reads.** `acli jira workitem view` takes one key, so N
   watched issues cost N subprocesses, run four at a time so a poll waits
   about N/4 answers rather than N. Cheap at the volume a watch list runs at;
@@ -1680,10 +1677,11 @@ So the **refusal** fixture is recorded from the live binary — exit 1, empty
 stdout, `✗ Error: Issue does not exist or you do not have permission to see
 it.` on stderr — and the **success** fixtures are built from Jira's
 documented REST issue resource. The house rule is that fixtures invented
-ahead of a real transcript are hopes, not fixtures; that rule is being bent
-here, and the first real `inkling watch` of a Jira issue is the test. The parser
-branches on the first character rather than trying one shape and falling back
-(serde reads a struct from a JSON array positionally, so a list "parses" into
+ahead of a real transcript are hopes, not fixtures, and that rule is bent
+here. Real issues have since been watched through this parser, baseline and
+transitions both (2026-12-16), so the shape holds; a recorded response would
+still be better than an invented one. The parser branches on the first
+character rather than trying one shape and falling back (serde reads a struct from a JSON array positionally, so a list "parses" into
 an issue with every field defaulted), and unrecognized output is reported
 with a snippet of what actually arrived, because the likeliest failure is a
 different `acli` version.
@@ -1779,7 +1777,8 @@ and cursor move writes its own. Read them with `inkling logs -g polled` or
 `-g transition`.
 
 ```
-polled watches why="serve" watched=5 github=4 jira=1 slack=0 read=5 events=1 failures=0 elapsed_ms=412
+polled watches why="serve" watched=4 github=4 jira=0 slack=0 read=4 events=1 failures=0 elapsed_ms=412
+polled watches why="serve-jira" watched=1 github=0 jira=1 slack=0 read=1 events=0 failures=0 elapsed_ms=1510
 polled watches why="serve-slack" watched=1 github=0 jira=0 slack=1 read=1 events=0 failures=0 elapsed_ms=21480
 transition reference="github.com/dpep/inkling#3" axis="checks" from="pending" to="failure" seq=7 audience=1
 watch registered reference="github.com/dpep/inkling#3" owner="abc-123" deadline="2026-09-21T20:44:00Z"
@@ -1787,7 +1786,13 @@ subscribed subscriber="abc-123" socket="/tmp/cc-socks/9317.sock" reattached=fals
 pushed subscriber="abc-123" seq=7 outcome="written" elapsed_ms=1 advanced=true
 address dropped subscriber="abc-123" error=no session at /tmp/cc-socks/9317.sock: ...
 events read subscriber="abc-123" cursor_before=6 cursor_after=7 returned=1
-serve tick polled=true watched=5 transitions=1 attached=2 probed=1 written=1 detached=0 elapsed_ms=418 pulse="busy"
+```
+
+Each delivery round writes one more at debug, which only a server started with
+`-v` logs:
+
+```
+serve tick attached=2 probed=1 written=1 detached=0 elapsed_ms=2 pulse="busy" next="2026-09-20T20:45:00+00:00"
 ```
 
 **The triangle.** When somebody says "I never got notified", three counts

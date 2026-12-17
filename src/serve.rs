@@ -151,8 +151,8 @@ pub struct Config {
     /// How long with nothing to do before standing down. Generous on purpose:
     /// a session that detaches and reattaches shouldn't cost a respawn.
     pub idle_after: Duration,
-    /// A cap, so a resident process eventually picks up a newer build. With
-    /// work left it hands off to whatever is installed now; see `hand_off`.
+    /// How long one process runs. With work left it hands off to a fresh one;
+    /// see `hand_off`. A new build is picked up sooner: see `executable`.
     pub max_lifetime: Duration,
     /// Held for the whole run. The kernel releases it on death, which is what
     /// makes "is a server running" a question anyone can answer.

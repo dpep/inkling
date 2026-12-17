@@ -166,7 +166,8 @@ pub struct Serve {
     /// respawn.
     #[serde(deserialize_with = "duration", default = "d_serve_idle_after")]
     pub idle_after: Duration,
-    /// A cap, so a resident process eventually picks up a newer build.
+    /// How long one process runs before a fresh one takes over. A new build
+    /// is picked up sooner, when it is installed.
     #[serde(deserialize_with = "duration", default = "d_serve_max_lifetime")]
     pub max_lifetime: Duration,
 }
