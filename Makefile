@@ -2,7 +2,7 @@ BIN_DIR ?= $(HOME)/.claude/bin
 RELEASE := $(CURDIR)/target/release
 BINARIES := inkling
 
-.PHONY: help build test check fmt lint install uninstall clean
+.PHONY: help build test check fmt lint install uninstall clean unpublish
 
 help:
 	@echo "make build      build in release mode"
@@ -24,6 +24,12 @@ lint:
 
 # Everything that must pass before pushing.
 check: test fmt lint
+
+# `cargo publish` builds an unpacked copy of the source here, and cargo then
+# watches that copy for changes instead of src/: edits stop being compiled.
+test lint build: unpublish
+unpublish:
+	@rm -rf $(CURDIR)/target/package
 
 # Copy rather than symlink, so a release build on a branch doesn't go live
 # behind every session's hooks. Copy-then-rename: overwriting a running
