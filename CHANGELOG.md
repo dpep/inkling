@@ -19,6 +19,9 @@ let a running `inkling wait` finish before waiting on an issue: an older one pol
 - **Logs are kept for 30 days**, not 14.
 - **`--log-json` and `--log-keep-days` are gone.** Drop them if a script passes them: they are now an
   unknown option. `--log-dir` stays.
+- **`events --subscriber` and `events --refresh` are gone.** Reading another session's stream with
+  `--subscriber` marked its news as read, so that session could miss it; `events --since <id>:0`
+  shows the same and marks nothing. `--refresh` could only make readings rarer than the schedule.
 
 ### Fixed
 
