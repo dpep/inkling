@@ -230,10 +230,11 @@ pub struct Report {
 
 impl Report {
     /// Whether to start a successor rather than leave it to the next hook.
-    /// Only for the exits that are about the process, not the work: an idle
-    /// session fires no hooks, so standing down with work left is a silence.
+    /// Only for the exits that are about the process, or that work arrived
+    /// during: an idle session fires no hooks, so standing down with work left
+    /// is a silence.
     pub fn hands_off(&self) -> bool {
-        self.busy && matches!(self.exit, Exit::Replaced | Exit::MaxLifetime)
+        self.busy && matches!(self.exit, Exit::Replaced | Exit::MaxLifetime | Exit::Idle)
     }
 }
 
@@ -395,9 +396,9 @@ pub struct Serve<'a> {
     pub clock: &'a dyn Clock,
     pub sleeper: &'a dyn Sleeper,
     pub shutdown: &'a dyn Shutdown,
-    /// Work too slow for a tick, run on its own thread for as long as this
+    /// Work too slow for a tick, each on its own thread for as long as this
     /// process holds the lock.
-    pub beside: Option<&'a Worker<'a>>,
+    pub beside: &'a [&'a Worker<'a>],
 }
 
 pub type Worker<'a> = dyn Fn(&Beside) + Sync + 'a;
@@ -408,7 +409,7 @@ pub struct Beside<'a> {
     done: &'a AtomicBool,
     shutdown: &'a dyn Shutdown,
     /// Set each time the loop wakes, so a ring reaches the worker too: only
-    /// the loop can read the doorbell.
+    /// the loop can read the doorbell. Each worker's own, since a nap clears it.
     woken: &'a AtomicBool,
     doorbell: &'a Path,
 }
@@ -498,13 +499,13 @@ impl Serve<'_> {
         };
 
         let done = AtomicBool::new(false);
-        let woken = AtomicBool::new(false);
+        let woken: Vec<_> = self.beside.iter().map(|_| AtomicBool::new(false)).collect();
         let exit = std::thread::scope(|scope| {
-            if let Some(worker) = self.beside {
+            for (worker, woken) in self.beside.iter().zip(&woken) {
                 let beside = Beside {
                     done: &done,
                     shutdown: self.shutdown,
-                    woken: &woken,
+                    woken,
                     doorbell: &self.config.doorbell,
                 };
                 scope.spawn(move || worker(&beside));
@@ -587,17 +588,28 @@ impl Serve<'_> {
                 };
                 tracing::debug!(nap_seconds = nap.as_secs(), "napping");
                 self.sleeper.sleep(nap);
-                woken.store(true, Ordering::Relaxed);
+                for woken in &woken {
+                    woken.store(true, Ordering::Relaxed);
+                }
             }
         });
 
+        // The workers have finished what they were reading, for seconds or a
+        // minute. A session that arrived meanwhile saw the lock held and
+        // started no server.
+        let busy = match exit {
+            Exit::Idle if !self.beside.is_empty() => {
+                matches!(self.work.tick(), Ok(beat) if beat.pulse == Pulse::Busy)
+            }
+            _ => idle_since.is_none(),
+        };
         let report = Report {
             exit,
             uptime: since(started, self.clock.now()),
             ticks: record.ticks,
             failures: record.failures,
             longest_tick,
-            busy: idle_since.is_none(),
+            busy,
         };
         tracing::info!(
             reason = report.exit.as_str(),
@@ -768,7 +780,7 @@ pub fn ring(path: &Path) {
 pub fn run(
     mut config: Config,
     work: &dyn Work,
-    beside: Option<&Worker<'_>>,
+    beside: &[&Worker<'_>],
 ) -> Result<Outcome, ServeError> {
     // The path it was launched as: after a rename-over it names the new file.
     config.executable = config.executable.or_else(|| std::env::current_exe().ok());
@@ -898,7 +910,7 @@ mod tests {
             clock: &clock,
             sleeper: &sleeper,
             shutdown: &Never,
-            beside: None,
+            beside: &[],
         }
         .run()
         .expect("served");
@@ -1079,7 +1091,7 @@ mod tests {
             clock: &clock,
             sleeper: &sleeper,
             shutdown: &Never,
-            beside: None,
+            beside: &[],
         }
         .run()
         .unwrap();
@@ -1236,7 +1248,7 @@ mod tests {
             clock: &clock,
             sleeper: &sleeper,
             shutdown: &signals,
-            beside: None,
+            beside: &[],
         }
         .run()
         .expect("served");
@@ -1266,7 +1278,7 @@ mod tests {
             clock: &clock,
             sleeper: &sleeper,
             shutdown: &Never,
-            beside: None,
+            beside: &[],
         }
         .run()
         .expect("standing down is not an error");
@@ -1298,7 +1310,7 @@ mod tests {
             clock: &clock,
             sleeper: &sleeper,
             shutdown: &Never,
-            beside: Some(&worker),
+            beside: &[&worker],
         }
         .run()
         .expect("served");
@@ -1307,21 +1319,25 @@ mod tests {
     }
 
     #[test]
-    fn waking_the_loop_wakes_the_worker_too() {
+    fn waking_the_loop_wakes_every_worker() {
         // A watch registered while the worker naps must be read before a
         // reply to it can land, or the reply becomes the silent baseline.
         let scratch = Scratch::new("beside-woken");
         let clock = FixedClock::at("2026-09-20T12:00:00Z");
-        let rounds = AtomicU32::new(0);
-        let worker = |beside: &Beside| {
-            while !beside.stopping() {
-                rounds.fetch_add(1, Ordering::Relaxed);
-                beside.nap(Duration::from_secs(60));
+        let rounds = [AtomicU32::new(0), AtomicU32::new(0)];
+        let napper = |mine: usize| {
+            let rounds = &rounds;
+            move |beside: &Beside| {
+                while !beside.stopping() {
+                    rounds[mine].fetch_add(1, Ordering::Relaxed);
+                    beside.nap(Duration::from_secs(60));
+                }
             }
         };
-        let work = || match rounds.load(Ordering::Relaxed) {
-            0 | 1 => Ok(Pulse::Busy.into()),
-            _ => Ok(Pulse::Idle.into()),
+        let (one, other) = (napper(0), napper(1));
+        let work = || match rounds.iter().all(|r| r.load(Ordering::Relaxed) > 1) {
+            false => Ok(Pulse::Busy.into()),
+            true => Ok(Pulse::Idle.into()),
         };
         let outcome = Serve {
             config: Config {
@@ -1332,7 +1348,7 @@ mod tests {
             clock: &clock,
             sleeper: &Walled(&clock),
             shutdown: &Never,
-            beside: Some(&worker),
+            beside: &[&one, &other],
         }
         .run()
         .expect("served");
@@ -1340,7 +1356,40 @@ mod tests {
         let Outcome::Served(report) = outcome else {
             panic!("stood down")
         };
-        assert_eq!(report.exit, Exit::Idle, "the worker slept through the loop");
+        assert_eq!(report.exit, Exit::Idle, "a worker slept through the loop");
+    }
+
+    #[test]
+    fn a_session_that_arrives_while_an_idle_server_winds_down_gets_a_successor() {
+        // The worker is mid-read when the loop gives up for want of work.
+        let scratch = Scratch::new("beside-late");
+        let clock = FixedClock::at("2026-09-20T12:00:00Z");
+        let arrived = AtomicBool::new(false);
+        let worker = |beside: &Beside| {
+            while !beside.stopping() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            arrived.store(true, Ordering::Relaxed);
+        };
+        let work = || match arrived.load(Ordering::Relaxed) {
+            true => Ok(Pulse::Busy.into()),
+            false => Ok(Pulse::Idle.into()),
+        };
+        let outcome = Serve {
+            config: scratch.config(),
+            work: &work,
+            clock: &clock,
+            sleeper: &Fast(&clock),
+            shutdown: &Never,
+            beside: &[&worker],
+        }
+        .run()
+        .expect("served");
+        let Outcome::Served(report) = outcome else {
+            panic!("stood down")
+        };
+        assert_eq!(report.exit, Exit::Idle);
+        assert!(report.hands_off());
     }
 
     #[test]
@@ -1358,7 +1407,7 @@ mod tests {
             clock: &clock,
             sleeper: &Fast(&clock),
             shutdown: &Never,
-            beside: Some(&worker),
+            beside: &[&worker],
         }
         .run()
         .unwrap();
@@ -1494,7 +1543,7 @@ mod tests {
             clock: &clock,
             sleeper: &sleeper,
             shutdown: &Never,
-            beside: None,
+            beside: &[],
         }
         .run()
         .expect("served");

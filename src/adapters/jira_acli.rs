@@ -73,7 +73,7 @@ const VIEW_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 /// How many `acli` calls run at once. One at a time, a handful of watched
 /// issues held a whole poll — and the pull requests read beside them — for
 /// several seconds; more at once only loads the Jira site.
-const CONCURRENCY: usize = 4;
+pub const CONCURRENCY: usize = 4;
 
 impl Shell for AcliShell {
     fn view(&self, key: &str) -> Result<String, Failure> {

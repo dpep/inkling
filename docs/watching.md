@@ -323,9 +323,19 @@ carry the time they were taken, so a slower poller's older answer can't land
 last and report a pull request moving backwards. The poll lock is left to the
 opportunistic caller, the only one that might be redundant.
 
-**Slack is off the tick.** The server reads Slack on a worker thread of its
-own (`Poller::poll_slack`, run beside `serve::Serve`'s loop), so its tick reads
-GitHub and Jira and delivers on schedule however long the bridge takes. One
+**Every source is off the tick.** The server reads GitHub, Jira and Slack each
+on a worker thread of its own, run beside `serve::Serve`'s loop, and the tick
+only delivers. So a hung `acli`, a slow bridge or an unreachable GitHub, up to
+30s a request, holds up neither another source's readings nor their delivery.
+With GitHub still in the tick, Jira news was read on time and then waited 15–30s
+for GitHub to give up (found 2026-12-16).
+
+Jira is read four issues at a time, each four claimed first as Slack is, so one
+hung issue holds up at most three others, a stop waits for one read, and
+`inkling events` doesn't repeat what the server is reading. `inkling watch`
+does read again: somebody asked. A worker that records something wakes the loop to deliver it.
+An issue that couldn't be read is tried again after 30s (`JIRA_READ_FLOOR`). Reads
+outside the server still take a source at a time. One
 batch for everything held a red pull request in memory behind every `claude -p`
 in the same poll — 9–75s each, serially (found 2026-11-18); putting Slack last
 in the poll only fixed the half inside one tick, because the next tick still
@@ -487,7 +497,7 @@ why it is a placeholder.
   `post-tool`, `subscribe` — writes a byte to it, non-blocking, before
   deciding whether to spawn a server at all. A pipe rather than a signal: a
   stale pid can name a stranger, whose default action on SIGUSR1 is to die.
-  Only the loop reads the pipe, so each time it wakes it wakes the Slack
+  Only the loop reads the pipe, so each time it wakes it wakes every
   worker too; otherwise a sent message's watch waits out the worker's nap,
   and a reply landing meanwhile is taken into the silent first reading.
   Where the FIFO can't be made, a nap is capped at the interval — the old
@@ -1702,10 +1712,7 @@ message**. The feed is complete either way — every transition is in the log fo
 72 hours addressed to its readers — so the next prompt, or the server's next
 tick, picks up what this one didn't.
 
-The server's tick is bounded but not short: one `acli` per watched issue at 5s
-each, a GitHub request at 30s, and delivery at up to 6s per attached session.
-Measured with a hung `acli`: ticks every 5.01s, `longest_tick_ms=5016`, still
-serving. Nothing a session waits on is inside that — delivery happens between
+The server's tick only delivers: at up to 6s per attached session. Nothing a session waits on is inside that — delivery happens between
 the two store operations rather than inside one, so the data lock is held for
 milliseconds of JSON however long the tick takes. A tick with five attached
 sessions, only one of them healthy, took **2ms** and detached the other four

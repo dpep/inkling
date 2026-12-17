@@ -23,6 +23,12 @@ its first write; an older build then leaves it alone and says so.
   42 && make test` with failing tests left no receipt, so your own merge was pushed back to you.
   A pull request such a line opened or pushed to is watched, too.
 
+### Changed
+
+- **A slow or unreachable Jira no longer delays pull request news, nor GitHub Jira's.** The
+  resident server reads each source on its own thread, and Jira four issues at a time, so one that
+  hangs holds up at most three others.
+
 ## 0.5.1 — 2026-12-04
 
 ### Changed

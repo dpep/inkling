@@ -79,6 +79,12 @@ pub fn read_every(quiet: TimeDelta) -> TimeDelta {
 /// must not be retried on every tick.
 pub const SLACK_READ_FLOOR: TimeDelta = TimeDelta::minutes(5);
 
+/// The least time between two attempts to read a Jira issue. Only a failed
+/// read comes due sooner, and the server's Jira worker is woken by every tick:
+/// with no floor, a hung `acli` was run again the moment it was killed. Longer
+/// than a read may take, so an issue being read isn't due to anyone else.
+pub const JIRA_READ_FLOOR: TimeDelta = TimeDelta::seconds(30);
+
 /// How many readings in a row must say a reference isn't there before its
 /// watch ends. One can be wrong: a read that otherwise succeeded can leave a
 /// message out, and a source can answer "not found" for an outage.
@@ -88,6 +94,7 @@ pub const GONE_AFTER: u32 = 3;
 fn attempt_floor(reference: &Reference) -> TimeDelta {
     match reference {
         Reference::SlackMessage { .. } | Reference::SlackChannel { .. } => SLACK_READ_FLOOR,
+        Reference::JiraIssue { .. } => JIRA_READ_FLOOR,
         _ => TimeDelta::zero(),
     }
 }
@@ -502,6 +509,18 @@ impl Watches {
         for reference in references {
             if let Some(watch) = self.watches.get_mut(&reference.key()) {
                 watch.tried_at = Some(at);
+            }
+        }
+    }
+
+    /// Let these issues be read again now, though a read just failed. Not a
+    /// Slack message: its floor is what keeps reads from costing more.
+    pub fn retry(&mut self, references: &[Reference]) {
+        for reference in references {
+            if let Reference::JiraIssue { .. } = reference
+                && let Some(watch) = self.watches.get_mut(&reference.key())
+            {
+                watch.tried_at = None;
             }
         }
     }
