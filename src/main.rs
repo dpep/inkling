@@ -571,7 +571,7 @@ fn run(cli: &Cli, counted: &mut Counted) -> Result<i32, String> {
                 mine: *mine,
                 session: present("--session", session.as_deref())?,
                 // One more than asked for, so the log can count cut-short searches.
-                limit: limit + 1,
+                limit: limit.saturating_add(1),
             };
             if let (Some(since), Some(until)) = (since, until)
                 && until <= since

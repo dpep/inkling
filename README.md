@@ -220,7 +220,8 @@ lines say `(issue)`:
 inkling: github.com/dpep/inkling#9 (issue) | state open → closed as not planned by @alice
 ```
 
-Closing ends the watch, so a later reopening isn't reported; `gh issue reopen` watches it again.
+Closing ends the watch, so a later reopening isn't reported; `gh issue reopen`, given a URL or a
+number with `-R`, watches it again.
 An issue never merges and has no checks, so `inkling wait --until merged` (or `checks`) on one exits
 3 at once, and `--until done` waits for it to close.
 

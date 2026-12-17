@@ -486,11 +486,7 @@ fn captured(
     }
     let command = field(&input.tool_input, "command");
     if input.tool_name == "Bash" && inkling::domain::detect::worth_reading(command) {
-        let created = touched
-            .iter()
-            .find(|(_, why)| why.creates())
-            .map(|(reference, _)| reference);
-        for said in inkling::domain::said::said(command, created, &config.github.hosts) {
+        for said in inkling::domain::said::said(command, touched, &config.github.hosts) {
             notes.push(Note::Said {
                 reference: said.reference,
                 action: "wrote".into(),
@@ -1095,7 +1091,10 @@ mod tests {
         use inkling::domain::detect::Why;
         let url = "https://github.com/dpep/inkling/pull/12";
         let created = noticed(
-            &failed_call("gh pr create --fill && cargo test", url),
+            &failed_call(
+                "gh pr create --fill && cargo test",
+                &format!("{url}\nsee issue #7 <https://github.com/rust-lang/rust/issues/7>"),
+            ),
             &Config::default(),
         );
         assert_eq!(

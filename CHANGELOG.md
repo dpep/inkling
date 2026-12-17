@@ -23,7 +23,10 @@ alone and says so. Update every copy of `inkling` on the machine before running 
 - **Mentioning a Jira link no longer watches the issue.** A browse URL anywhere in a command started
   a watch, including in a commit message, a pull request body or a heredoc. Now it counts only as an
   argument of a command that runs, like `open <url>`.
-- **Every `acli jira workitem` on a line is watched**, not just the first.
+- **Every `gh pr …` and `acli jira workitem` on a line is watched**, not just the first of each, and
+  recall keeps what each wrote.
+- **`[serve]` durations of zero are refused.** `interval = "0s"` spun a core, and `max_lifetime =
+  "0s"` started one server after another.
 - **`inkling status` counts the last day's events** where it says "in the last day". It counted all
   it keeps, which is three days'.
 - **A duration too long for a date is refused** instead of crashing: `watch --ttl`, `wait --timeout`,

@@ -40,11 +40,7 @@ fn reading(command: &str, output: &str) -> String {
         };
         lines.push(format!("acted {line}"));
     }
-    let created = touched
-        .iter()
-        .find(|(_, why)| *why == super::Why::Create)
-        .map(|(reference, _)| reference);
-    for said in said(command, created, &hosts) {
+    for said in said(command, &touched, &hosts) {
         lines.push(format!(
             "said {} title={:?} text={:?}",
             said.reference.key(),

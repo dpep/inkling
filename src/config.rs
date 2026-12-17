@@ -348,7 +348,11 @@ fn duration<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Duratio
             f.write_str("a duration with a unit, e.g. 5s or 2m")
         }
         fn visit_str<E: serde::de::Error>(self, raw: &str) -> Result<Duration, E> {
-            parse_duration(raw).map_err(|e| E::custom(format!("{raw:?}: {e}")))
+            match parse_duration(raw) {
+                Ok(Duration::ZERO) => Err("must be longer than zero".into()),
+                parsed => parsed,
+            }
+            .map_err(|e| E::custom(format!("{raw:?}: {e}")))
         }
     }
     deserializer.deserialize_str(Visitor)
@@ -503,6 +507,9 @@ mod tests {
         assert!(err.contains("e.g. 5s or 2m"), "{err}");
         let err = error("[serve]\ninterval = \"5 parsecs\"\n");
         assert!(err.contains("parsecs"), "{err}");
+        // A server that never waits, or ends as it starts, only spins.
+        let err = error("[serve]\ninterval = \"0s\"\n");
+        assert!(err.contains("longer than zero"), "{err}");
     }
 
     #[test]

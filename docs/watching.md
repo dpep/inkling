@@ -933,6 +933,9 @@ tool call:
   output is not read: `UTF-8`, `SHA-256` and `CVE-2024` are all issue keys by
   shape. `gh pr list` is excluded because it names everybody's pull requests,
   not the caller's.
+  Output is read only for the kind of link its verb prints, and an issue link
+  only alone on its line, as `gh` prints one: compilers and package managers
+  cite issues in their own warnings.
 
 **Only commands the shell runs.** Agents quote commands all the time — in a
 script's arguments, a JSON payload, a heredoc — and a quoted `gh pr comment
@@ -1428,7 +1431,7 @@ one thing two names, and two watches, whenever a link spelled it the other way.
 - **The event says it is an issue**, because `gh pr view` fails on an issue's
   number and `gh issue view` is the read. A push marks it `(issue)`.
 - **Closed ends it**, as Done ends a Jira issue, and a reopening isn't
-  reported. `gh issue reopen` watches it again.
+  reported. `gh issue reopen` watches it again when it names the repository.
 - **The reason is detail, not state.** `closed as not planned by @x` is the
   state `closed` and a detail, so a session's own `gh issue close` still
   matches the state it leads to, whatever its reason.
