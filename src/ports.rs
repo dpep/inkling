@@ -36,7 +36,7 @@ impl ProviderError {
     /// caller holding only its text can tell whose it was.
     pub fn prefix(reference: &Reference) -> &'static str {
         match reference {
-            Reference::GitHubPullRequest { .. } => GITHUB_FAILED,
+            Reference::GitHub { .. } => GITHUB_FAILED,
             Reference::JiraIssue { .. } => JIRA_FAILED,
             Reference::SlackMessage { .. } | Reference::SlackChannel { .. } => SLACK_FAILED,
         }
@@ -101,9 +101,9 @@ pub trait StatusProvider {
     fn lookup(&self, references: &[Reference]) -> Result<Vec<Lookup>, ProviderError>;
 }
 
-/// What an issue tracker knows about one issue.
+/// What Jira knows about one issue.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct IssueStatus {
+pub struct JiraIssueStatus {
     /// The status as the project spells it — "In Review", not a category.
     /// This is what an event is about, so it isn't normalized away.
     pub name: String,
@@ -112,19 +112,19 @@ pub struct IssueStatus {
     pub summary: String,
 }
 
-/// Issues, kept separate from `StatusProvider` rather than generalized with
-/// it. The two upstreams answer different questions and their shapes have
+/// Jira issues, kept separate from `StatusProvider` rather than generalized
+/// with it. The two upstreams answer different questions and their shapes have
 /// nothing in common but the word "status" — one ordered ladder plus a CI
 /// rollup, one project-defined name plus a category. A common interface here
 /// would be a union with a discriminant, which is what `Standing` already is,
 /// one layer up where it earns itself. A third tracker is when this becomes a
 /// registry.
-pub trait IssueProvider {
-    fn read(&self, keys: &[String]) -> Result<Vec<IssueLookup>, ProviderError>;
+pub trait JiraIssueProvider {
+    fn read(&self, keys: &[String]) -> Result<Vec<JiraIssueLookup>, ProviderError>;
 }
 
-/// One issue's outcome, in-band like `Lookup`.
-pub type IssueLookup = (String, Result<IssueStatus, RefError>);
+/// One Jira issue's outcome, in-band like `Lookup`.
+pub type JiraIssueLookup = (String, Result<JiraIssueStatus, RefError>);
 
 /// What a Slack message has gathered since it was posted.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

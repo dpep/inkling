@@ -30,7 +30,8 @@ impl fmt::Display for ReactionName {
 /// A recognized pointer to something worth watching.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Reference {
-    GitHubPullRequest {
+    #[serde(rename = "GitHubPullRequest")]
+    GitHub {
         host: String,
         owner: String,
         repo: String,
@@ -60,7 +61,7 @@ impl Reference {
     /// A pull request, lowercased: GitHub ignores case in all three, and the
     /// key is case-sensitive, so `CLI/Cli#1` and `cli/cli#1` must spell alike.
     pub fn pull_request(host: &str, owner: &str, repo: &str, number: u64) -> Self {
-        Reference::GitHubPullRequest {
+        Reference::GitHub {
             host: host.to_lowercase(),
             owner: owner.to_lowercase(),
             repo: repo.to_lowercase(),
@@ -81,7 +82,7 @@ impl Reference {
 impl fmt::Display for Reference {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Reference::GitHubPullRequest {
+            Reference::GitHub {
                 host,
                 owner,
                 repo,

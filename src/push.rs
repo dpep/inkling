@@ -104,13 +104,11 @@ fn line(group: &[&Event]) -> String {
 /// line, they cost more of a turn than the news.
 fn hint(event: &Event) -> String {
     match (&event.reference, event.axis) {
-        (Reference::GitHubPullRequest { .. }, Axis::Comments) if event.lines > 0 => {
+        (Reference::GitHub { .. }, Axis::Comments) if event.lines > 0 => {
             let place = if event.lines == 1 { "a line" } else { "lines" };
             format!(", {} on {place}", event.lines)
         }
-        (Reference::GitHubPullRequest { .. }, Axis::Checks)
-            if event.to == CheckState::Failure.as_str() =>
-        {
+        (Reference::GitHub { .. }, Axis::Checks) if event.to == CheckState::Failure.as_str() => {
             event
                 .job
                 .map(|job| format!(" (job {job})"))
@@ -241,7 +239,7 @@ pub fn tally(count: u64, noun: Noun, partial: bool, from: &[&str], tags: &[&str]
 /// never carries. Slack's is the MCP tool call an agent would make.
 pub fn more(event: &Event) -> Option<String> {
     match &event.reference {
-        Reference::GitHubPullRequest {
+        Reference::GitHub {
             host,
             owner,
             repo,
@@ -720,7 +718,7 @@ mod tests {
     }
 
     fn pr(number: u64) -> Reference {
-        Reference::GitHubPullRequest {
+        Reference::GitHub {
             host: "github.com".into(),
             owner: "dpep".into(),
             repo: "inkling".into(),
@@ -731,7 +729,7 @@ mod tests {
     fn sighting(state: State, checks: Option<CheckState>) -> Sighting {
         Sighting {
             discussion: None,
-            standing: Standing::PullRequest {
+            standing: Standing::GitHub {
                 state,
                 checks,
                 comments: None,
@@ -1921,7 +1919,7 @@ mod tests {
         let key = Reference::JiraIssue { key: "AI-1".into() };
         watches.watch(&key, "s", forever(), now());
         let issue = |status: &str| Sighting {
-            standing: Standing::Issue {
+            standing: Standing::JiraIssue {
                 status: status.into(),
                 category: crate::domain::watch::Category::Indeterminate,
             },

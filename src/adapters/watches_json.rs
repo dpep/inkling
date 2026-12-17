@@ -356,7 +356,7 @@ impl Watches {
                     .is_some_and(|head| head.is(repo, branch))
             })
             .filter(|watch| {
-                matches!(&watch.reference, Reference::GitHubPullRequest { host: h, .. }
+                matches!(&watch.reference, Reference::GitHub { host: h, .. }
                     if h.eq_ignore_ascii_case(host))
             })
             .map(|watch| watch.reference.clone())
@@ -1404,7 +1404,7 @@ mod tests {
     use crate::domain::watch::{Axis, Category};
 
     fn pr(number: u64) -> Reference {
-        Reference::GitHubPullRequest {
+        Reference::GitHub {
             host: "github.com".into(),
             owner: "dpep".into(),
             repo: "inkling".into(),
@@ -1451,7 +1451,7 @@ mod tests {
     fn seen_pull(state: State, checks: Option<CheckState>) -> Sighting {
         Sighting {
             discussion: None,
-            standing: Standing::PullRequest {
+            standing: Standing::GitHub {
                 state,
                 checks,
                 comments: None,
@@ -1466,7 +1466,7 @@ mod tests {
     fn seen_issue(status: &str, category: Category) -> Sighting {
         Sighting {
             discussion: None,
-            standing: Standing::Issue {
+            standing: Standing::JiraIssue {
                 status: status.into(),
                 category,
             },
@@ -2322,7 +2322,7 @@ mod tests {
                 .seen
                 .as_ref()
                 .map(|s| &s.standing),
-            Some(&Standing::PullRequest {
+            Some(&Standing::GitHub {
                 state: State::Approved,
                 checks: None,
                 comments: None,
@@ -2387,7 +2387,7 @@ mod tests {
         }
 
         pinned(
-            Reference::GitHubPullRequest {
+            Reference::GitHub {
                 host: "github.com".into(),
                 owner: "o".into(),
                 repo: "r".into(),
@@ -2416,7 +2416,7 @@ mod tests {
         );
 
         pinned(
-            Standing::PullRequest {
+            Standing::GitHub {
                 state: State::Open,
                 checks: Some(CheckState::Pending),
                 comments: None,
@@ -2424,7 +2424,7 @@ mod tests {
             r#"{"kind":"pull_request","state":"open","checks":"pending"}"#,
         );
         pinned(
-            Standing::Issue {
+            Standing::JiraIssue {
                 status: "In Review".into(),
                 category: Category::Indeterminate,
             },
@@ -2529,7 +2529,7 @@ mod tests {
             } = subscriber;
         }
         match standing {
-            Standing::PullRequest {
+            Standing::GitHub {
                 state,
                 checks,
                 comments,
@@ -2553,7 +2553,7 @@ mod tests {
                      }| (),
                 );
             }
-            Standing::Issue {
+            Standing::JiraIssue {
                 status: _,
                 category: Category::New | Category::Indeterminate | Category::Done,
             } => {}
@@ -2578,7 +2578,7 @@ mod tests {
             | Axis::Messages => {}
         }
         match reference {
-            Reference::GitHubPullRequest {
+            Reference::GitHub {
                 host: _,
                 owner: _,
                 repo: _,

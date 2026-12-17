@@ -97,12 +97,12 @@ pub(crate) fn parse_jira(arg: &str) -> Option<Reference> {
         Some(_) => return None,
         None => arg,
     };
-    is_issue_key(key).then(|| Reference::JiraIssue {
+    is_jira_key(key).then(|| Reference::JiraIssue {
         key: key.to_string(),
     })
 }
 
-fn is_issue_key(key: &str) -> bool {
+fn is_jira_key(key: &str) -> bool {
     let Some((project, number)) = key.split_once('-') else {
         return false;
     };
@@ -203,8 +203,8 @@ pub enum Why {
     Approve,
     RequestChanges,
     Reviewed,
-    Issue,
-    IssueComment,
+    JiraIssue,
+    JiraComment,
     Push,
     Browse,
     SlackSend,
@@ -228,8 +228,8 @@ impl Why {
             Why::Approve => "gh pr review --approve",
             Why::RequestChanges => "gh pr review --request-changes",
             Why::Reviewed => "gh pr review --comment",
-            Why::Issue => ISSUE_COMMAND,
-            Why::IssueComment => "acli jira workitem comment create",
+            Why::JiraIssue => JIRA_COMMAND,
+            Why::JiraComment => "acli jira workitem comment create",
             Why::Push => "git push",
             Why::Browse => "browse url",
             Why::SlackSend => "slack send",
@@ -241,12 +241,12 @@ impl Why {
     /// reference, the weightier is the one kept.
     fn weight(self) -> u8 {
         match self {
-            Why::View | Why::Checks | Why::Issue | Why::Browse => 0,
+            Why::View | Why::Checks | Why::JiraIssue | Why::Browse => 0,
             Why::Push => 1,
             Why::Create => 2,
             Why::Edit | Why::AutoMerge | Why::DisableAuto => 3,
             Why::Ready | Why::Draft => 4,
-            Why::Comment | Why::IssueComment | Why::SlackSend | Why::ChatPost => 5,
+            Why::Comment | Why::JiraComment | Why::SlackSend | Why::ChatPost => 5,
             Why::Reviewed | Why::RequestChanges | Why::Approve => 6,
             Why::Merge => 7,
         }
@@ -275,7 +275,7 @@ const REVIEWS: [(&[&str], Why); 3] = [
     (&["-c", "--comment"], Why::Reviewed),
 ];
 
-const ISSUE_COMMAND: &str = "acli jira workitem";
+const JIRA_COMMAND: &str = "acli jira workitem";
 const BROWSE: &str = "atlassian.net/browse/";
 
 /// Enough output to find a reference in, and no more.
@@ -305,7 +305,7 @@ pub const MAX_REFERENCES: usize = 8;
 pub fn worth_reading(command: &str) -> bool {
     might_push(command)
         || command.contains(BROWSE)
-        || command.contains(ISSUE_COMMAND)
+        || command.contains(JIRA_COMMAND)
         || PULL_COMMANDS.iter().any(|(verb, _)| command.contains(verb))
         || MOVES.iter().any(|step| command.contains(step.verb))
 }
@@ -400,11 +400,11 @@ pub fn touched(command: &str, output: &str, hosts: &[String]) -> Vec<(Reference,
             add(reference, Why::Push);
         }
     }
-    if let Some(words) = run(command, ISSUE_COMMAND) {
+    if let Some(words) = run(command, JIRA_COMMAND) {
         let literal: Vec<&str> = words.iter().filter_map(Word::literal).collect();
         let why = match literal.as_slice() {
-            ["comment", "create", ..] => Why::IssueComment,
-            _ => Why::Issue,
+            ["comment", "create", ..] => Why::JiraComment,
+            _ => Why::JiraIssue,
         };
         for word in literal.iter().flat_map(|word| word.split('=')) {
             if let Some(reference) = parse_jira(word) {
@@ -584,7 +584,7 @@ impl Named {
             (Named::Reference(named), _) => named.key() == reference.key(),
             (
                 Named::Number { number, repo },
-                Reference::GitHubPullRequest {
+                Reference::GitHub {
                     owner,
                     repo: name,
                     number: n,
@@ -593,7 +593,7 @@ impl Named {
             ) => n == number && in_repo(repo, owner, name),
             (
                 Named::Branch { branch, repo },
-                Reference::GitHubPullRequest {
+                Reference::GitHub {
                     owner, repo: name, ..
                 },
             ) => head.is_some_and(|h| h.branch == *branch) && in_repo(repo, owner, name),
@@ -1021,7 +1021,7 @@ mod tests {
     }
 
     fn pr(owner: &str, repo: &str, number: u64) -> Reference {
-        Reference::GitHubPullRequest {
+        Reference::GitHub {
             host: "github.com".to_string(),
             owner: owner.to_string(),
             repo: repo.to_string(),
@@ -1144,7 +1144,7 @@ mod tests {
         let found = detect("https://github.example.com/team/svc/pull/5", &hosts);
         assert_eq!(
             found,
-            vec![Reference::GitHubPullRequest {
+            vec![Reference::GitHub {
                 host: "github.example.com".to_string(),
                 owner: "team".to_string(),
                 repo: "svc".to_string(),

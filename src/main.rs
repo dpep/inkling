@@ -1332,14 +1332,14 @@ fn matching(
     number: u64,
     known: &[inkling::domain::model::Reference],
 ) -> Vec<inkling::domain::model::Reference> {
-    use inkling::domain::model::Reference::GitHubPullRequest;
+    use inkling::domain::model::Reference::GitHub;
 
     let mut matches: Vec<_> = known
         .iter()
         .filter(|reference| {
             // A partial reference is always a pull request; a Jira key can
             // only be given in full, so there is nothing to fill in.
-            let GitHubPullRequest {
+            let GitHub {
                 owner: o,
                 repo: r,
                 number: n,
@@ -2064,7 +2064,7 @@ fn action(why: inkling::domain::detect::Why) -> &'static str {
     use inkling::domain::detect::Why;
     match why {
         Why::Create => "opened",
-        Why::Comment | Why::IssueComment => "commented",
+        Why::Comment | Why::JiraComment => "commented",
         Why::Approve => "approved",
         Why::RequestChanges => "requested changes",
         Why::Reviewed => "reviewed",
@@ -2074,7 +2074,7 @@ fn action(why: inkling::domain::detect::Why) -> &'static str {
         Why::AutoMerge => "enabled auto-merge",
         Why::DisableAuto => "disabled auto-merge",
         Why::Edit => "edited",
-        Why::View | Why::Checks | Why::Issue | Why::Browse => "viewed",
+        Why::View | Why::Checks | Why::JiraIssue | Why::Browse => "viewed",
         Why::Push => "pushed",
         Why::SlackSend | Why::ChatPost => "posted",
     }
@@ -2898,7 +2898,7 @@ fn standing(standing: Option<&inkling::domain::watch::Standing>) -> String {
     let counted = |count: u64, noun| tally(count, noun, false, &[], &[]);
     match standing {
         None => "unread".to_string(),
-        Some(Standing::PullRequest {
+        Some(Standing::GitHub {
             state,
             checks,
             comments,
@@ -2908,7 +2908,7 @@ fn standing(standing: Option<&inkling::domain::watch::Standing>) -> String {
             said.extend(comments.as_ref().map(|c| counted(c.count, COMMENT)));
             said.join(", ")
         }
-        Some(Standing::Issue { status, .. }) => status.clone(),
+        Some(Standing::JiraIssue { status, .. }) => status.clone(),
         Some(Standing::Message { reactions, replies }) => {
             let mut said = vec![counted(replies.len() as u64, REPLY)];
             said.extend(reactions.iter().map(|(emoji, n)| {
@@ -3667,7 +3667,7 @@ mod tests {
     }
 
     fn pr42() -> inkling::domain::model::Reference {
-        inkling::domain::model::Reference::GitHubPullRequest {
+        inkling::domain::model::Reference::GitHub {
             host: "github.com".into(),
             owner: "dpep".into(),
             repo: "inkling".into(),
@@ -3945,7 +3945,7 @@ mod tests {
     }
 
     fn pr(number: u64) -> inkling::domain::model::Reference {
-        inkling::domain::model::Reference::GitHubPullRequest {
+        inkling::domain::model::Reference::GitHub {
             host: "github.com".into(),
             owner: "dpep".into(),
             repo: "inkling".into(),
@@ -3959,7 +3959,7 @@ mod tests {
             pr(number),
             Sighting {
                 discussion: None,
-                standing: Standing::PullRequest {
+                standing: Standing::GitHub {
                     state: inkling::domain::model::State::Merged,
                     checks: None,
                     comments: None,
@@ -4014,7 +4014,7 @@ mod tests {
             watches.watch(&pr(n), "cli", now + chrono::TimeDelta::hours(1), now);
         }
         let (_, mut open) = merged(8);
-        if let Standing::PullRequest { state, .. } = &mut open.standing {
+        if let Standing::GitHub { state, .. } = &mut open.standing {
             *state = inkling::domain::model::State::Open;
         }
         watches.record(&[(pr(8), open)], now);

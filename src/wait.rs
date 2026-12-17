@@ -242,7 +242,7 @@ mod tests {
     use std::cell::RefCell;
 
     fn reference(number: u64) -> Reference {
-        Reference::GitHubPullRequest {
+        Reference::GitHub {
             host: "github.com".into(),
             owner: "dpep".into(),
             repo: "inkling".into(),

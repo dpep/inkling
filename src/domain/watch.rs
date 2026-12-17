@@ -44,7 +44,8 @@ impl Category {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Standing {
-    PullRequest {
+    #[serde(rename = "pull_request")]
+    GitHub {
         state: State,
         /// `None` when the head commit has no check rollup — no checks
         /// configured, or none created yet. See `carried_over`.
@@ -54,10 +55,8 @@ pub enum Standing {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         comments: Option<Comments>,
     },
-    Issue {
-        status: String,
-        category: Category,
-    },
+    #[serde(rename = "issue")]
+    JiraIssue { status: String, category: Category },
     /// A Slack message: its reactions, as emoji → how many, and the replies
     /// after it in its thread, as ts → who wrote it. Counts rather than names
     /// for reactions because that is all the bridge can read; reply authors
@@ -93,8 +92,8 @@ impl Standing {
     /// while the pull request is open the watch stays live.
     pub fn is_finished(&self) -> bool {
         match self {
-            Standing::PullRequest { state, .. } => state.is_terminal(),
-            Standing::Issue { category, .. } => *category == Category::Done,
+            Standing::GitHub { state, .. } => state.is_terminal(),
+            Standing::JiraIssue { category, .. } => *category == Category::Done,
             // A conversation never finishes; the watch's deadline ends it.
             Standing::Message { .. } | Standing::Channel { .. } => false,
         }
@@ -623,14 +622,14 @@ pub struct Reading {
 pub fn reading(before: Option<&Standing>, after: &Sighting) -> Reading {
     let mut standing = carried_over(before, &after.standing);
     let mut moved = before.map_or_else(Vec::new, |before| compared(before, &standing, after));
-    if let Standing::PullRequest {
+    if let Standing::GitHub {
         state: now,
         comments,
         ..
     } = &mut standing
     {
         let (had, was) = match before {
-            Some(Standing::PullRequest {
+            Some(Standing::GitHub {
                 comments, state, ..
             }) => (comments.as_ref(), Some(*state)),
             _ => (None, None),
@@ -668,12 +667,12 @@ pub fn reading(before: Option<&Standing>, after: &Sighting) -> Reading {
 fn compared(before: &Standing, standing: &Standing, after: &Sighting) -> Vec<Transition> {
     match (before, standing) {
         (
-            Standing::PullRequest {
+            Standing::GitHub {
                 state: was,
                 checks: had,
                 ..
             },
-            Standing::PullRequest {
+            Standing::GitHub {
                 state: now,
                 checks: has,
                 ..
@@ -708,7 +707,7 @@ fn compared(before: &Standing, standing: &Standing, after: &Sighting) -> Vec<Tra
             }
             moved
         }
-        (Standing::Issue { status: was, .. }, Standing::Issue { status: now, .. })
+        (Standing::JiraIssue { status: was, .. }, Standing::JiraIssue { status: now, .. })
             if was != now =>
         {
             vec![Transition {
@@ -952,15 +951,15 @@ fn arrivals(
 fn carried_over(before: Option<&Standing>, after: &Standing) -> Standing {
     match (before, after) {
         (
-            Some(Standing::PullRequest {
+            Some(Standing::GitHub {
                 checks: Some(had), ..
             }),
-            Standing::PullRequest {
+            Standing::GitHub {
                 state,
                 checks: None,
                 comments,
             },
-        ) => Standing::PullRequest {
+        ) => Standing::GitHub {
             state: *state,
             checks: Some(*had),
             comments: comments.clone(),
@@ -1111,7 +1110,7 @@ mod tests {
     fn pull(state: State, checks: Option<CheckState>) -> Sighting {
         Sighting {
             discussion: None,
-            standing: Standing::PullRequest {
+            standing: Standing::GitHub {
                 state,
                 checks,
                 comments: None,
@@ -1126,7 +1125,7 @@ mod tests {
     fn issue(status: &str, category: Category) -> Sighting {
         Sighting {
             discussion: None,
-            standing: Standing::Issue {
+            standing: Standing::JiraIssue {
                 status: status.into(),
                 category,
             },
@@ -1150,7 +1149,7 @@ mod tests {
     }
 
     fn checks(state: State, checks: Option<CheckState>) -> Standing {
-        Standing::PullRequest {
+        Standing::GitHub {
             state,
             checks,
             comments: None,
@@ -1168,7 +1167,7 @@ mod tests {
 
     #[test]
     fn a_lifecycle_move_is_one_event() {
-        let before = Standing::PullRequest {
+        let before = Standing::GitHub {
             state: State::Open,
             checks: None,
             comments: None,
@@ -1184,7 +1183,7 @@ mod tests {
 
     #[test]
     fn standing_still_is_not_an_event() {
-        let before = Standing::PullRequest {
+        let before = Standing::GitHub {
             state: State::Open,
             checks: Some(CheckState::Pending),
             comments: None,
@@ -1196,7 +1195,7 @@ mod tests {
     fn checks_and_lifecycle_move_independently() {
         // Both in one poll is two events, not one merged summary: a script
         // branching on "checks went red" shouldn't have to parse a compound.
-        let before = Standing::PullRequest {
+        let before = Standing::GitHub {
             state: State::Open,
             checks: Some(CheckState::Pending),
             comments: None,
@@ -1213,7 +1212,7 @@ mod tests {
 
     #[test]
     fn a_red_suite_carries_the_job_that_failed() {
-        let before = Standing::PullRequest {
+        let before = Standing::GitHub {
             state: State::Open,
             checks: Some(CheckState::Pending),
             comments: None,
@@ -1234,7 +1233,7 @@ mod tests {
     fn which_job_is_red_is_not_itself_a_transition() {
         // Rollup unchanged at failure, a different job named: the news has
         // already been delivered, and repeating it every poll is a loop.
-        let before = Standing::PullRequest {
+        let before = Standing::GitHub {
             state: State::Open,
             checks: Some(CheckState::Failure),
             comments: None,
@@ -1305,7 +1304,7 @@ mod tests {
     fn a_suite_going_back_to_pending_is_news() {
         // Check terminality isn't permanent — a re-run un-settles it — so the
         // watch must keep reporting rather than stop at the first verdict.
-        let before = Standing::PullRequest {
+        let before = Standing::GitHub {
             state: State::Open,
             checks: Some(CheckState::Failure),
             comments: None,
@@ -1322,7 +1321,7 @@ mod tests {
         // Two statuses in the same category is the common Jira move — To Do
         // to In Progress is both `new` and `indeterminate`, but "In Review"
         // to "In QA" is neither, and both are what the watcher asked about.
-        let before = Standing::Issue {
+        let before = Standing::JiraIssue {
             status: "In Review".into(),
             category: Category::Indeterminate,
         };
@@ -1337,14 +1336,14 @@ mod tests {
 
     #[test]
     fn only_the_lifecycle_finishes_a_watch() {
-        let red = Standing::PullRequest {
+        let red = Standing::GitHub {
             state: State::Open,
             checks: Some(CheckState::Failure),
             comments: None,
         };
         assert!(!red.is_finished(), "a re-run can still turn this green");
 
-        let merged = Standing::PullRequest {
+        let merged = Standing::GitHub {
             state: State::Merged,
             checks: Some(CheckState::Pending),
             comments: None,
@@ -1359,7 +1358,7 @@ mod tests {
             ("In Progress", Category::Indeterminate, false),
             ("Won't Do", Category::Done, true),
         ] {
-            let standing = Standing::Issue {
+            let standing = Standing::JiraIssue {
                 status: status.into(),
                 category,
             };
@@ -1615,7 +1614,7 @@ mod tests {
 
     fn count(standing: &Standing) -> Option<u64> {
         match standing {
-            Standing::PullRequest { comments, .. } => comments.as_ref().map(|c| c.count),
+            Standing::GitHub { comments, .. } => comments.as_ref().map(|c| c.count),
             _ => None,
         }
     }

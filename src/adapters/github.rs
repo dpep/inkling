@@ -182,7 +182,7 @@ impl StatusProvider for GitHubProvider {
         // opinion on a Jira key, and the watch loop routes those elsewhere.
         let pulls: Vec<Reference> = references
             .iter()
-            .filter(|r| matches!(r, Reference::GitHubPullRequest { .. }))
+            .filter(|r| matches!(r, Reference::GitHub { .. }))
             .cloned()
             .collect();
         if pulls.is_empty() {
@@ -206,7 +206,7 @@ fn build_query(references: &[Reference]) -> String {
     let mut query = String::from("query { viewer { __typename login }");
     for (i, reference) in references.iter().enumerate() {
         // The alias carries the index, so skipping one can't shift the rest.
-        let Reference::GitHubPullRequest {
+        let Reference::GitHub {
             owner,
             repo,
             number,
@@ -236,7 +236,7 @@ fn build_query(references: &[Reference]) -> String {
 fn repositories(references: &[Reference]) -> Vec<(&str, &str)> {
     let mut seen = Vec::new();
     for reference in references {
-        if let Reference::GitHubPullRequest { owner, repo, .. } = reference {
+        if let Reference::GitHub { owner, repo, .. } = reference {
             let key = (owner.as_str(), repo.as_str());
             if !seen.contains(&key) {
                 seen.push(key);
@@ -274,7 +274,7 @@ fn interpret(references: &[Reference], response: &Response) -> Vec<Lookup> {
     // requests tell the two apart.
     let repositories = repositories(references);
     let runs_checks = |reference: &Reference| {
-        let Reference::GitHubPullRequest { owner, repo, .. } = reference else {
+        let Reference::GitHub { owner, repo, .. } = reference else {
             return false;
         };
         repositories
@@ -999,7 +999,7 @@ mod tests {
     use super::*;
 
     fn pr(repo: &str, number: u64) -> Reference {
-        Reference::GitHubPullRequest {
+        Reference::GitHub {
             host: "github.com".into(),
             owner: "dpep".into(),
             repo: repo.into(),
@@ -1838,7 +1838,7 @@ mod tests {
 
     #[test]
     fn repository_names_are_escaped_into_the_query() {
-        let reference = Reference::GitHubPullRequest {
+        let reference = Reference::GitHub {
             host: "github.com".into(),
             owner: "dpep".into(),
             repo: r#"eviL") { x } #"#.into(),

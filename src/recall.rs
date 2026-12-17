@@ -263,7 +263,7 @@ impl Recall {
                 }
                 if let Some(by) = &sighting.by.draft {
                     let what = match &sighting.standing {
-                        Standing::PullRequest {
+                        Standing::GitHub {
                             state: State::Draft,
                             ..
                         } => "drafted",
@@ -751,7 +751,7 @@ pub const SOURCES: &[&str] = &["github", "jira", "slack"];
 /// Which of `SOURCES` a reference belongs to.
 fn source(reference: &Reference) -> &'static str {
     match reference {
-        Reference::GitHubPullRequest { .. } => SOURCES[0],
+        Reference::GitHub { .. } => SOURCES[0],
         Reference::JiraIssue { .. } => SOURCES[1],
         Reference::SlackMessage { .. } | Reference::SlackChannel { .. } => SOURCES[2],
     }
@@ -761,7 +761,7 @@ fn source(reference: &Reference) -> &'static str {
 /// Slack links need a site or workspace Inkling doesn't keep.
 fn url(reference: &Reference) -> Option<String> {
     match reference {
-        Reference::GitHubPullRequest {
+        Reference::GitHub {
             host,
             owner,
             repo,
@@ -774,11 +774,11 @@ fn url(reference: &Reference) -> Option<String> {
 /// A standing in a few words.
 fn state(standing: &Standing) -> String {
     match standing {
-        Standing::PullRequest { state, checks, .. } => match checks {
+        Standing::GitHub { state, checks, .. } => match checks {
             Some(checks) => format!("{state}, checks {}", format!("{checks:?}").to_lowercase()),
             None => state.to_string(),
         },
-        Standing::Issue { status, .. } => status.clone(),
+        Standing::JiraIssue { status, .. } => status.clone(),
         Standing::Message { replies, .. } => match replies.len() {
             1 => "1 reply".into(),
             n => format!("{n} replies"),
@@ -1239,7 +1239,7 @@ mod tests {
 
     fn sighting(title: &str, state: State) -> Sighting {
         Sighting {
-            standing: Standing::PullRequest {
+            standing: Standing::GitHub {
                 state,
                 checks: None,
                 comments: None,

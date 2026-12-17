@@ -17,7 +17,9 @@ use crate::adapters::watches_json::{Seen, Watch, WatchStore, Watches};
 use crate::domain::model::Reference;
 use crate::domain::slack::ts_key;
 use crate::domain::watch::{Actors, Event, Sighting, Span, Standing};
-use crate::ports::{Clock, IssueProvider, MessageProvider, RefError, StatusProvider, StoreError};
+use crate::ports::{
+    Clock, JiraIssueProvider, MessageProvider, RefError, StatusProvider, StoreError,
+};
 use crate::recall::Recall;
 use chrono::{DateTime, TimeDelta, Utc};
 
@@ -25,7 +27,7 @@ pub struct Poller<'a> {
     pub store: &'a WatchStore,
     pub github: &'a dyn StatusProvider,
     /// `None` in the server's GitHub worker; Jira has one of its own.
-    pub jira: Option<&'a dyn IssueProvider>,
+    pub jira: Option<&'a dyn JiraIssueProvider>,
     /// `None` leaves Slack messages unread by this caller. A read is a
     /// `claude -p` call of seconds to a minute, which a prompt hook's budget
     /// can't hold; the resident server and the explicit commands read them.
@@ -172,7 +174,7 @@ impl Poller<'_> {
         }
 
         let count = |is: fn(&Reference) -> bool| references.iter().filter(|r| is(r)).count();
-        let pulls = count(|r| matches!(r, Reference::GitHubPullRequest { .. }));
+        let pulls = count(|r| matches!(r, Reference::GitHub { .. }));
         let messages = count(is_slack);
         let mut polled = Polled {
             watched: references.len(),
@@ -182,7 +184,7 @@ impl Poller<'_> {
             references.iter().cloned().partition(is_slack);
         let (github, jira): (Vec<Reference>, Vec<Reference>) = quick
             .into_iter()
-            .partition(|r| matches!(r, Reference::GitHubPullRequest { .. }));
+            .partition(|r| matches!(r, Reference::GitHub { .. }));
         let mut first = true;
         let mut go_on = || std::mem::take(&mut first) || go_on();
         if !github.is_empty() && go_on() {
@@ -328,7 +330,7 @@ impl Poller<'_> {
 
         let pulls: Vec<Reference> = references
             .iter()
-            .filter(|r| matches!(r, Reference::GitHubPullRequest { .. }))
+            .filter(|r| matches!(r, Reference::GitHub { .. }))
             .cloned()
             .collect();
         if !pulls.is_empty() {
@@ -339,7 +341,7 @@ impl Poller<'_> {
                             Ok(status) => seen.push((
                                 reference,
                                 Sighting {
-                                    standing: Standing::PullRequest {
+                                    standing: Standing::GitHub {
                                         state: status.state,
                                         checks: status.checks,
                                         comments: None,
@@ -380,7 +382,7 @@ impl Poller<'_> {
                             Ok(status) => seen.push((
                                 reference,
                                 Sighting {
-                                    standing: Standing::Issue {
+                                    standing: Standing::JiraIssue {
                                         status: status.name,
                                         category: status.category,
                                     },
@@ -534,8 +536,8 @@ mod tests {
     use crate::domain::wait::CheckState;
     use crate::domain::watch::{Axis, Category};
     use crate::ports::{
-        ChannelStatus, IssueLookup, IssueStatus, MessageLookup, MessageStatus, ProviderError,
-        RefError,
+        ChannelStatus, JiraIssueLookup, JiraIssueStatus, MessageLookup, MessageStatus,
+        ProviderError, RefError,
     };
     use crate::testing::{FixedClock, ScriptedStatusProvider};
     use std::cell::RefCell;
@@ -544,7 +546,7 @@ mod tests {
 
     #[derive(Default)]
     struct ScriptedIssues {
-        statuses: RefCell<HashMap<String, Result<IssueStatus, RefError>>>,
+        statuses: RefCell<HashMap<String, Result<JiraIssueStatus, RefError>>>,
         unreachable: std::cell::Cell<bool>,
     }
 
@@ -552,7 +554,7 @@ mod tests {
         fn set(&self, key: &str, name: &str, category: Category) {
             self.statuses.borrow_mut().insert(
                 key.to_string(),
-                Ok(IssueStatus {
+                Ok(JiraIssueStatus {
                     name: name.into(),
                     category,
                     summary: "Try the watch feature".into(),
@@ -561,8 +563,8 @@ mod tests {
         }
     }
 
-    impl IssueProvider for ScriptedIssues {
-        fn read(&self, keys: &[String]) -> Result<Vec<IssueLookup>, ProviderError> {
+    impl JiraIssueProvider for ScriptedIssues {
+        fn read(&self, keys: &[String]) -> Result<Vec<JiraIssueLookup>, ProviderError> {
             if self.unreachable.get() {
                 return Err(ProviderError::Transport("acli is not installed".into()));
             }
@@ -654,7 +656,7 @@ mod tests {
     }
 
     fn pr(number: u64) -> Reference {
-        Reference::GitHubPullRequest {
+        Reference::GitHub {
             host: "github.com".into(),
             owner: "dpep".into(),
             repo: "inkling".into(),
@@ -1417,8 +1419,8 @@ mod tests {
         on_read: Box<dyn Fn() + 'a>,
     }
 
-    impl IssueProvider for IssueSpy<'_> {
-        fn read(&self, keys: &[String]) -> Result<Vec<IssueLookup>, ProviderError> {
+    impl JiraIssueProvider for IssueSpy<'_> {
+        fn read(&self, keys: &[String]) -> Result<Vec<JiraIssueLookup>, ProviderError> {
             (self.on_read)();
             self.inner.read(keys)
         }
