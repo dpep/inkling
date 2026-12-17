@@ -127,7 +127,7 @@ fn pushed_pulls(pushes: &[Pushed], response: &PushResponse) -> Vec<(usize, Refer
                 if !head.is(&push.repository(), &push.branch) {
                     continue;
                 }
-                let reference = Reference::pull_request(&push.host, owner, repo, pull.number);
+                let reference = Reference::github(&push.host, owner, repo, pull.number);
                 found.push((i, reference, head));
             }
         }
@@ -216,7 +216,7 @@ fn build_query(references: &[Reference]) -> String {
             continue;
         };
         query.push_str(&format!(
-            r#" r{i}: repository(owner: {}, name: {}) {{ pullRequest(number: {number}) {{ isDraft state reviewDecision mergedAt mergedBy {{ __typename login }} title headRefName headRepository {{ nameWithOwner }} latestReviews(first: 20) {{ nodes {{ state author {{ __typename login }} }} }} comments(last: {PAGE}) {{ totalCount nodes {{ id createdAt author {{ __typename login }} }} }} reviews(last: {PAGE}) {{ totalCount nodes {{ id state submittedAt body author {{ __typename login }} comments {{ totalCount }} }} }} timelineItems(last: 1, itemTypes: [READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT]) {{ nodes {{ ... on ReadyForReviewEvent {{ createdAt actor {{ __typename login }} }} ... on ConvertToDraftEvent {{ createdAt actor {{ __typename login }} }} }} }} commits(last: 1) {{ nodes {{ commit {{ statusCheckRollup {{ state contexts(first: 100) {{ totalCount nodes {{ __typename ... on CheckRun {{ name conclusion databaseId checkSuite {{ app {{ slug }} workflowRun {{ event workflow {{ name }} }} }} }} ... on StatusContext {{ context state }} }} }} }} }} }} }} }} }}"#,
+            r#" r{i}: repository(owner: {}, name: {}) {{ pullRequest: issueOrPullRequest(number: {number}) {{ ... on PullRequest {{ isDraft state reviewDecision mergedAt mergedBy {{ __typename login }} title headRefName headRepository {{ nameWithOwner }} latestReviews(first: 20) {{ nodes {{ state author {{ __typename login }} }} }} comments(last: {PAGE}) {{ totalCount nodes {{ id createdAt author {{ __typename login }} }} }} reviews(last: {PAGE}) {{ totalCount nodes {{ id state submittedAt body author {{ __typename login }} comments {{ totalCount }} }} }} timelineItems(last: 1, itemTypes: [READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT]) {{ nodes {{ ... on ReadyForReviewEvent {{ createdAt actor {{ __typename login }} }} ... on ConvertToDraftEvent {{ createdAt actor {{ __typename login }} }} }} }} commits(last: 1) {{ nodes {{ commit {{ statusCheckRollup {{ state contexts(first: 100) {{ totalCount nodes {{ __typename ... on CheckRun {{ name conclusion databaseId checkSuite {{ app {{ slug }} workflowRun {{ event workflow {{ name }} }} }} }} ... on StatusContext {{ context state }} }} }} }} }} }} }} }} ... on Issue {{ issueState: state stateReason title comments(last: {PAGE}) {{ totalCount nodes {{ id createdAt author {{ __typename login }} }} }} closing: timelineItems(last: 1, itemTypes: [CLOSED_EVENT]) {{ nodes {{ ... on ClosedEvent {{ actor {{ __typename login }} }} }} }} }} }} }}"#,
             quote(owner),
             quote(repo),
         ));
@@ -303,8 +303,9 @@ fn interpret(references: &[Reference], response: &Response) -> Vec<Lookup> {
         .map(|(i, reference)| {
             let alias = format!("r{i}");
             let state = match response.data.get(&alias) {
-                Some(Some(repository)) => match &repository.pull_request {
-                    Some(pr) => Ok(RefStatus {
+                Some(Some(repository)) => match &repository.item {
+                    Some(Item::Issue(issue)) => Ok(issue.status(me.clone())),
+                    Some(Item::PullRequest(pr)) => Ok(RefStatus {
                         state: pr.state(),
                         title: pr.title.clone(),
                         checks: pr
@@ -317,6 +318,7 @@ fn interpret(references: &[Reference], response: &Response) -> Vec<Lookup> {
                             ..pr.actors()
                         },
                         discussion: Some(pr.discussion()),
+                        issue: false,
                     }),
                     None => Err(unread(&alias)),
                 },
@@ -387,7 +389,10 @@ impl Response {
             .repositories
             .values_mut()
             .flatten()
-            .filter_map(|repository| repository.pull_request.as_mut())
+            .filter_map(|repository| match &mut repository.item {
+                Some(Item::PullRequest(pr)) => Some(pr),
+                Some(Item::Issue(_)) | None => None,
+            })
             .flat_map(|pr| pr.commits.nodes.iter_mut())
             .filter_map(|node| node.commit.status_check_rollup.as_mut());
         for rollup in rollups {
@@ -407,8 +412,9 @@ impl Response {
 
 #[derive(Debug, Deserialize)]
 struct Repository {
+    /// Asked for under the name a pull request has.
     #[serde(default, rename = "pullRequest")]
-    pull_request: Option<PullRequest>,
+    item: Option<Item>,
     /// Only on the `e{j}` aliases.
     #[serde(default, rename = "pullRequests")]
     recent: Option<RecentPullRequests>,
@@ -438,6 +444,68 @@ struct RecentPullRequests {
 struct RecentPullRequest {
     #[serde(default)]
     commits: Commits,
+}
+
+/// What a number turned out to be. `issueState` is an alias only an issue has.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum Item {
+    Issue(Issue),
+    PullRequest(Box<PullRequest>),
+}
+
+#[derive(Debug, Deserialize)]
+struct Issue {
+    #[serde(rename = "issueState")]
+    state: String,
+    #[serde(default, rename = "stateReason")]
+    reason: Option<String>,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    comments: Option<Page<IssueComment>>,
+    /// The latest close.
+    #[serde(default)]
+    closing: Option<Toggles>,
+}
+
+impl Issue {
+    fn status(&self, me: Option<String>) -> RefStatus {
+        let state = match self.state.as_str() {
+            "CLOSED" => State::Closed,
+            _ => State::Open,
+        };
+        let mut said = Discussion::default();
+        if let Some(comments) = &self.comments {
+            said.complete_after = comments.said(&mut said);
+        }
+        RefStatus {
+            title: self.title.clone(),
+            by: Actors {
+                closed: self.closed(),
+                me,
+                ..Actors::default()
+            },
+            discussion: Some(said),
+            issue: true,
+            ..RefStatus::new(state)
+        }
+    }
+
+    /// `as not planned by @x`, as far as GitHub says.
+    fn closed(&self) -> Option<String> {
+        let reason = self
+            .reason
+            .as_ref()
+            .map(|reason| format!("as {}", reason.to_lowercase().replace('_', " ")));
+        let by = self
+            .closing
+            .as_ref()
+            .and_then(|closing| closing.nodes.last()?.actor.as_ref())
+            .map(|actor| format!("by {}", actor.display()));
+        let said: Vec<String> = reason.into_iter().chain(by).collect();
+        (!said.is_empty()).then(|| said.join(" "))
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -538,6 +606,27 @@ impl<T> Page<T> {
             true => self.nodes.iter().filter_map(at).min(),
             false => None,
         }
+    }
+}
+
+impl Page<IssueComment> {
+    /// Add these to what was said, and say how far back they go.
+    fn said(&self, said: &mut Discussion) -> Option<DateTime<Utc>> {
+        said.total += self.total_count;
+        said.remarks.extend(self.nodes.iter().map(|comment| {
+            Remark {
+                id: comment.id.clone(),
+                at: comment.created_at,
+                by: comment
+                    .author
+                    .as_ref()
+                    .map_or(GHOST.into(), Reviewer::display),
+                lines: 0,
+                body: true,
+                approval: false,
+            }
+        }));
+        self.horizon(|comment| Some(comment.created_at))
     }
 }
 
@@ -878,21 +967,7 @@ impl PullRequest {
         let mut said = Discussion::default();
         let mut horizons = Vec::new();
         if let Some(comments) = &self.comments {
-            said.total += comments.total_count;
-            horizons.extend(comments.horizon(|c| Some(c.created_at)));
-            said.remarks.extend(comments.nodes.iter().map(|comment| {
-                Remark {
-                    id: comment.id.clone(),
-                    at: comment.created_at,
-                    by: comment
-                        .author
-                        .as_ref()
-                        .map_or(GHOST.into(), Reviewer::display),
-                    lines: 0,
-                    body: true,
-                    approval: false,
-                }
-            }));
+            horizons.extend(comments.said(&mut said));
         }
         if let Some(reviews) = &self.reviews {
             horizons.extend(reviews.horizon(|r| r.submitted_at));
@@ -993,6 +1068,33 @@ mod tests {
     const MERGED: &str = r#"{"data":{"r0":{"pullRequest":{"isDraft":false,"state":"MERGED","reviewDecision":null}}}}"#;
     const OPEN: &str =
         r#"{"data":{"r0":{"pullRequest":{"isDraft":false,"state":"OPEN","reviewDecision":null}}}}"#;
+
+    // Recorded 2026-12-16 from cli/cli#10000, its comments trimmed.
+    const NOT_PLANNED: &str = r#"{"data":{"r0":{"pullRequest":{"issueState":"CLOSED","stateReason":"NOT_PLANNED","title":"An issue","comments":{"totalCount":1,"nodes":[{"id":"IC_1","createdAt":"2024-11-27T12:00:00Z","author":{"__typename":"Bot","login":"helper"}}]},"closing":{"nodes":[{"actor":{"__typename":"User","login":"alice"}}]}}}}}"#;
+
+    #[test]
+    fn a_number_that_is_an_issue_reads_as_one() {
+        let lookups = interpret(&[pr("gqls", 1)], &parse(NOT_PLANNED));
+        let status = lookups[0].1.as_ref().unwrap();
+        assert!(status.issue);
+        assert_eq!(status.state, State::Closed);
+        assert_eq!(status.checks, None);
+        assert_eq!(status.title, "An issue");
+        assert_eq!(
+            status.by.closed.as_deref(),
+            Some("as not planned by @alice")
+        );
+        let said = status.discussion.as_ref().unwrap();
+        assert_eq!((said.total, said.remarks.len()), (1, 1));
+    }
+
+    #[test]
+    fn an_open_issue_has_no_checks_to_wait_for() {
+        let open = r#"{"data":{"r0":{"pullRequest":{"issueState":"OPEN","stateReason":"REOPENED","title":"t"}}}}"#;
+        let lookups = interpret(&[pr("gqls", 1)], &parse(open));
+        let status = lookups[0].1.as_ref().unwrap();
+        assert_eq!((status.state, status.checks), (State::Open, None));
+    }
 
     #[test]
     fn a_merged_pull_request_reads_as_merged() {
@@ -1686,7 +1788,7 @@ mod tests {
             query.contains(r#"r0: repository(owner: "dpep", name: "gqls")"#),
             "{query}"
         );
-        assert!(query.contains("pullRequest(number: 43)"), "{query}");
+        assert!(query.contains("issueOrPullRequest(number: 43)"), "{query}");
     }
 
     #[test]

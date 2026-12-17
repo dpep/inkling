@@ -361,6 +361,7 @@ impl Poller<'_> {
                                     head: status.head,
                                     by: status.by,
                                     discussion: status.discussion,
+                                    issue: status.issue,
                                 },
                             )),
                             Err(error) => {

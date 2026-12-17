@@ -205,6 +205,7 @@ impl Wait<'_> {
                     state: status.state,
                     checks: status.checks,
                     title: status.title,
+                    issue: status.issue,
                 }),
                 Err(RefError::NotFound) => vanished.push(reference),
                 // Rate limits and the like arrive here. Transient as far as

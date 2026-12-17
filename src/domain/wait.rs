@@ -128,6 +128,8 @@ pub struct Observation {
     /// different from having them and them not having started.
     pub checks: Option<CheckState>,
     pub title: String,
+    /// An issue, which is never approved or merged.
+    pub issue: bool,
 }
 
 /// How a wait ended, or that it hasn't.
@@ -185,6 +187,7 @@ pub fn resolve(until: Until, observations: &[Observation], baseline: Option<Stat
                 },
                 Until::Done if aggregate.is_terminal() => Resolution::Met,
                 Until::Reached(threshold) if aggregate >= threshold => Resolution::Met,
+                Until::Reached(_) if observations.iter().any(|o| o.issue) => Resolution::Precluded,
                 // Terminal and still short of the mark: nothing that happens
                 // next can help. Falls straight out of the ordering rather
                 // than being a case anyone had to write down.
@@ -214,6 +217,7 @@ mod tests {
             state,
             checks: None,
             title: String::new(),
+            issue: false,
         }
     }
 
@@ -255,6 +259,18 @@ mod tests {
             ),
             Resolution::Precluded
         );
+    }
+
+    #[test]
+    fn an_issue_precludes_waiting_for_a_merge_but_not_for_its_end() {
+        let open = Observation {
+            issue: true,
+            ..seen(1, State::Open)
+        };
+        let until = |until| resolve(until, std::slice::from_ref(&open), None);
+        assert_eq!(until(Until::Reached(State::Merged)), Resolution::Precluded);
+        assert_eq!(until(Until::Checks), Resolution::Precluded);
+        assert_eq!(until(Until::Done), Resolution::Pending);
     }
 
     #[test]

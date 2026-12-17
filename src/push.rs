@@ -96,7 +96,8 @@ fn line(group: &[&Event]) -> String {
             tally(count, REACTION, false, &[], &emoji)
         }
     };
-    format!("{} | {moved}{}", event.reference, hint(event))
+    let kind = if event.issue { " (issue)" } else { "" };
+    format!("{}{kind} | {moved}{}", event.reference, hint(event))
 }
 
 /// What reading the news needs that the reference doesn't say. The commands
@@ -287,7 +288,8 @@ pub fn more(event: &Event) -> Option<String> {
 /// `gh pr view --comments` shows conversation comments and reviews with a
 /// body, but not line comments; those are the API's, oldest first.
 fn comments(event: &Event, host: &str, owner: &str, repo: &str, number: u64) -> String {
-    let view = format!("gh pr view {number} --repo {host}/{owner}/{repo} --comments");
+    let noun = if event.issue { "issue" } else { "pr" };
+    let view = format!("gh {noun} view {number} --repo {host}/{owner}/{repo} --comments");
     let lines =
         format!("gh api --hostname {host} --paginate repos/{owner}/{repo}/pulls/{number}/comments");
     match event.lines {
@@ -856,6 +858,7 @@ mod tests {
                 me: Some("U9".into()),
                 ..Actors::default()
             },
+            issue: false,
         }
     }
 

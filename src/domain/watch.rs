@@ -105,7 +105,8 @@ impl Standing {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Axis {
-    /// The merge ladder: draft, open, approved, merged, closed.
+    /// The merge ladder: draft, open, approved, merged, closed. An issue is
+    /// only ever open or closed.
     State,
     /// The CI rollup on the head commit.
     Checks,
@@ -115,7 +116,8 @@ pub enum Axis {
     Replies,
     /// How many of one emoji a Slack message carries.
     Reactions,
-    /// How many comments a pull request has: conversation, line, review.
+    /// How many comments a pull request or issue has: conversation, line,
+    /// review.
     Comments,
     /// New top-level messages in a Slack channel, from the newest ts seen
     /// before to the newest now; the detail says how many and from whom.
@@ -296,6 +298,8 @@ pub struct Sighting {
     /// depends on the reading before, so `reading` turns this into the
     /// standing's `Comments`.
     pub discussion: Option<Discussion>,
+    /// A GitHub issue rather than a pull request.
+    pub issue: bool,
 }
 
 impl Sighting {
@@ -307,6 +311,7 @@ impl Sighting {
             failing: None,
             by: Actors::default(),
             discussion: None,
+            issue: false,
         }
     }
 }
@@ -329,6 +334,8 @@ pub struct Actors {
     /// When it merged, as the provider dates it: a first reading can come
     /// long after.
     pub merged_at: Option<DateTime<Utc>>,
+    /// How an issue was closed, and by whom: `as not planned by @x`.
+    pub closed: Option<String>,
     /// Slack user id → the name a push says, for whoever a reading met.
     pub names: BTreeMap<String, String>,
     /// The GitHub `@login` the credentials belong to, spelled as a pull
@@ -339,12 +346,14 @@ pub struct Actors {
 }
 
 impl Actors {
-    /// Who put a pull request in the state it is now in, if anyone can say.
+    /// Who put a pull request or issue in the state it is now in, and an
+    /// issue's reason, as far as anyone can say.
     /// Only the end state counts: whoever readied a PR on its way to merged
     /// is not who merged it.
     fn of(&self, was: State, now: State) -> Option<String> {
         let who = match now {
             State::Merged => self.merged.clone()?,
+            State::Closed => return self.closed.clone(),
             State::Approved if !self.approved.is_empty() => {
                 listed(&self.approved.iter().map(String::as_str).collect::<Vec<_>>())
             }
@@ -618,6 +627,9 @@ pub struct Event {
     pub lines: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after: Option<String>,
+    /// A GitHub issue rather than a pull request, which another command reads.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub issue: bool,
     /// Who was watching this reference when it moved.
     ///
     /// Snapshotted rather than looked up later: a finished watch is removed,
@@ -656,6 +668,7 @@ impl Event {
             partial,
             lines,
             after,
+            issue: false,
             audience: BTreeSet::new(),
         }
     }

@@ -25,15 +25,15 @@ struct Write {
 /// How a command names what it wrote on.
 #[derive(Clone, Copy)]
 enum On {
-    /// Not at all: it writes on the pull request it made.
+    /// Not at all: it writes on the pull request or issue it made.
     Created,
-    /// A pull request's URL, or its number and `--repo`.
-    PullRequest,
+    /// A pull request's or issue's URL, or its number and `--repo`.
+    GitHub,
     /// A Jira key.
     JiraIssue,
 }
 
-const WRITES: [Write; 4] = [
+const WRITES: [Write; 6] = [
     Write {
         verb: "gh pr create",
         title: &["--title", "-t"],
@@ -44,13 +44,25 @@ const WRITES: [Write; 4] = [
         verb: "gh pr comment",
         title: &[],
         body: &["--body", "-b"],
-        on: On::PullRequest,
+        on: On::GitHub,
     },
     Write {
         verb: "gh pr review",
         title: &[],
         body: &["--body", "-b"],
-        on: On::PullRequest,
+        on: On::GitHub,
+    },
+    Write {
+        verb: "gh issue create",
+        title: &["--title", "-t"],
+        body: &["--body", "-b"],
+        on: On::Created,
+    },
+    Write {
+        verb: "gh issue comment",
+        title: &[],
+        body: &["--body", "-b"],
+        on: On::GitHub,
     },
     Write {
         verb: "acli jira workitem comment",
@@ -181,7 +193,7 @@ mod tests {
     }
 
     fn pr(number: u64) -> Reference {
-        Reference::pull_request("github.com", "dpep", "inkling", number)
+        Reference::github("github.com", "dpep", "inkling", number)
     }
 
     fn created() -> Option<Reference> {
@@ -203,6 +215,23 @@ mod tests {
                 text: "Recall: a local index\n\nWhat it does".into(),
             }]
         );
+    }
+
+    #[test]
+    fn an_issue_s_words_are_remembered_like_a_pull_request_s() {
+        let opened = said(
+            "gh issue create --title Broken --body 'It fails'",
+            created().as_ref(),
+            &hosts(),
+        );
+        assert_eq!(opened[0].title.as_deref(), Some("Broken"));
+        let commented = said(
+            "gh issue comment https://github.com/dpep/inkling/issues/12 -b 'Still fails'",
+            None,
+            &hosts(),
+        );
+        assert_eq!(commented[0].reference, pr(12));
+        assert_eq!(commented[0].text, "Still fails");
     }
 
     #[test]

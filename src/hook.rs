@@ -353,7 +353,7 @@ fn noticed(input: &HookInput, config: &Config) -> Noticed {
         // What ran before the failure may print other people's links: a push
         // has to have landed, and `gh pr create` prints its link alone.
         touched.retain(|(reference, why)| match why {
-            Why::Create => prints_alone(&output, reference, &config.github.hosts),
+            why if why.creates() => prints_alone(&output, reference, &config.github.hosts),
             Why::Push => !pushed.is_empty(),
             _ => false,
         });
@@ -436,7 +436,7 @@ fn captured(
     )],
     receipts: &[inkling::domain::watch::Receipt],
 ) -> Vec<inkling::recall::Note> {
-    use inkling::domain::detect::{Named, Why};
+    use inkling::domain::detect::Named;
     use inkling::domain::model::Reference;
     use inkling::domain::watch::Receipt;
     use inkling::recall::Note;
@@ -488,7 +488,7 @@ fn captured(
     if input.tool_name == "Bash" && inkling::domain::detect::worth_reading(command) {
         let created = touched
             .iter()
-            .find(|(_, why)| *why == Why::Create)
+            .find(|(_, why)| why.creates())
             .map(|(reference, _)| reference);
         for said in inkling::domain::said::said(command, created, &config.github.hosts) {
             notes.push(Note::Said {
@@ -1101,12 +1101,7 @@ mod tests {
         assert_eq!(
             created.touched,
             [(
-                inkling::domain::model::Reference::pull_request(
-                    "github.com",
-                    "dpep",
-                    "inkling",
-                    12
-                ),
+                inkling::domain::model::Reference::github("github.com", "dpep", "inkling", 12),
                 Why::Create
             )]
         );
@@ -1201,8 +1196,7 @@ mod tests {
             "tool_input": {"command": "gh pr create --draft --title \"Recall\" --body \"$(cat <<'EOF'\nIt remembers https://github.com/dpep/inkling/pull/9\nEOF\n)\""},
             "tool_response": {"stdout": "https://github.com/dpep/inkling/pull/12\n", "stderr": ""}
         }));
-        let pr =
-            inkling::domain::model::Reference::pull_request("github.com", "dpep", "inkling", 12);
+        let pr = inkling::domain::model::Reference::github("github.com", "dpep", "inkling", 12);
         assert_eq!(
             notes,
             [
@@ -1269,7 +1263,7 @@ mod tests {
             "tool_input": {"command": "gh pr view https://github.com/o/r/pull/5 --json url -q .url; gh pr create --title X --body Y"},
             "tool_response": {"stdout": "https://github.com/o/r/pull/5\nhttps://github.com/o/r/pull/6\n", "stderr": ""}
         }));
-        let pr = |n| inkling::domain::model::Reference::pull_request("github.com", "o", "r", n);
+        let pr = |n| inkling::domain::model::Reference::github("github.com", "o", "r", n);
         assert_eq!(
             notes,
             [

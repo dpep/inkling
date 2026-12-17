@@ -1417,6 +1417,24 @@ the new ones are at the end; `--paginate` is what gets there on a long review.
 **Out of scope.** Comments after a pull request merges or closes: the watch ends
 at its last event, as before.
 
+## GitHub issues
+
+GitHub numbers issues and pull requests from one sequence, so `owner/repo#9`
+names one thing and nothing in the reference says which. There is therefore
+one GitHub reference, and a reading says what it found: `issueOrPullRequest`
+answers for both, at the same one point. A second kind of reference would give
+one thing two names, and two watches, whenever a link spelled it the other way.
+
+- **The event says it is an issue**, because `gh pr view` fails on an issue's
+  number and `gh issue view` is the read. A push marks it `(issue)`.
+- **Closed ends it**, as Done ends a Jira issue, and a reopening isn't
+  reported. `gh issue reopen` watches it again.
+- **The reason is detail, not state.** `closed as not planned by @x` is the
+  state `closed` and a detail, so a session's own `gh issue close` still
+  matches the state it leads to, whatever its reason.
+- **Labels, assignees and milestones aren't read.** What would change this: a
+  report of one that mattered and went unsaid.
+
 ## Slack channels
 
 Built 2026-11-17, for *tell me when anything new is posted in #incidents.* The earlier objection — a channel is a stream, and any filter
