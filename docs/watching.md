@@ -616,6 +616,13 @@ a commit message):
 - Not `gh pr merge --auto` or `--disable-auto`: the merge happens later,
   unseen, and that push is the most useful one there is.
 
+A line that exits nonzero counts as well. Claude Code reports it to
+`PostToolUseFailure` and never to `PostToolUse` (recorded with 2.1.351), so
+`gh pr merge 45 && …; git rebase …` merged and left no receipt (2026-12-14).
+What failed isn't known, so every receipt stands and the next reading clears
+one that moved nothing. Only what the output proves — a pull request created,
+a branch pushed — is watched or recalled: the arguments may be a typo.
+
 Each objection, and how it is answered:
 
 - **The hook can't name the pull request for the usual spelling.** Measured on
@@ -1600,7 +1607,7 @@ different `acli` version.
 
 ## How it fails
 
-Four hooks put inkling inside every Claude Code session on the machine, so the
+Five hooks put inkling inside every Claude Code session on the machine, so the
 guarantee has to be stated rather than hoped for:
 
 > **Inkling failing costs a session the notification and nothing else.** Every

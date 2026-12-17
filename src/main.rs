@@ -311,7 +311,7 @@ enum HookEvent {
     SessionEnd,
     /// UserPromptSubmit — print anything the push didn't deliver.
     Prompt,
-    /// PostToolUse — watch what the session just touched.
+    /// PostToolUse, PostToolUseFailure — watch what the session just touched.
     PostTool,
 }
 
@@ -1566,8 +1566,20 @@ struct HookInput {
     tool_input: serde_json::Value,
     #[serde(default)]
     tool_response: serde_json::Value,
+    /// `PostToolUseFailure` only, in place of a response: for Bash, the exit
+    /// code and then everything the command printed.
+    #[serde(default)]
+    error: String,
     #[serde(default)]
     cwd: String,
+}
+
+impl HookInput {
+    /// Whether the tool call failed. A Bash line fails as a whole when its
+    /// last command does, whatever the ones before it got done.
+    fn failed(&self) -> bool {
+        !self.error.is_empty()
+    }
 }
 
 fn field<'a>(value: &'a serde_json::Value, key: &str) -> &'a str {
@@ -1816,12 +1828,20 @@ struct Noticed {
 /// that moves a pull request or issue (`gh pr merge`, a Jira transition) is
 /// also a receipt: what the session did itself.
 ///
+/// Of a command that failed, only what its output proves it made or pushed is
+/// watched: its arguments may name nothing real. Its receipts all stand, since
+/// the next reading clears one that moved nothing.
+///
 /// Cheapest checks first, and in this order: this runs after every tool call,
 /// and the overwhelming majority of them have nothing to do with any of it.
 fn noticed(input: &HookInput, config: &Config) -> Noticed {
     use inkling::domain::detect::{self, Why};
     use inkling::domain::slack;
     if input.tool_name != "Bash" {
+        // Nothing else does half of what it was asked.
+        if input.failed() {
+            return Noticed::default();
+        }
         let tools = slack_claude::ToolNames::new(config.slack.mcp.as_ref());
         if input.tool_name == tools.react {
             let reacted = slack::reacted_via_tool(&input.tool_input);
@@ -1846,20 +1866,46 @@ fn noticed(input: &HookInput, config: &Config) -> Noticed {
         return Noticed::default();
     }
     let stdout = field(&input.tool_response, "stdout");
-    let output = format!("{stdout}\n{}", field(&input.tool_response, "stderr"));
+    let output = match input.failed() {
+        true => input.error.clone(),
+        false => format!("{stdout}\n{}", field(&input.tool_response, "stderr")),
+    };
     let mut touched = detect::touched(command, &output, &config.github.hosts);
+    let pushed = detect::pushed(command, &output, &config.github.hosts);
+    if input.failed() {
+        // What ran before the failure may print other people's links: a push
+        // has to have landed, and `gh pr create` prints its link alone.
+        touched.retain(|(reference, why)| match why {
+            Why::Create => prints_alone(&output, reference, &config.github.hosts),
+            Why::Push => !pushed.is_empty(),
+            _ => false,
+        });
+    }
     let posted = slack::posted_via_api(command, stdout);
     let mut receipts: Vec<_> = posted.iter().filter_map(slack::receipt).collect();
     receipts.extend(detect::acted(command, &config.github.hosts, || {
         current_branch(&input.cwd)
     }));
     touched.extend(posted.map(|r| (r, Why::ChatPost)));
-    let pushed = detect::pushed(command, &output, &config.github.hosts);
     Noticed {
         touched,
         pushed,
         receipts,
     }
+}
+
+/// Whether a line of `output` is `reference`'s link and nothing else, other
+/// than the one `gh pr create` fails with: that pull request already exists.
+fn prints_alone(
+    output: &str,
+    reference: &inkling::domain::model::Reference,
+    hosts: &[String],
+) -> bool {
+    !output.contains("already exists:")
+        && output.lines().map(str::trim).any(|line| {
+            !line.contains(char::is_whitespace)
+                && inkling::domain::detect::detect(line, hosts) == [reference.clone()]
+        })
 }
 
 /// What recall keeps of a tool call: what the session did with each thing it
@@ -1891,6 +1937,9 @@ fn captured(
         .iter()
         .map(|(reference, why)| did(reference, action(*why)))
         .collect();
+    if input.failed() {
+        return notes;
+    }
     for receipt in receipts {
         match receipt {
             Receipt::Reacted { channel, ts, emoji } => notes.push(did(
@@ -4098,6 +4147,103 @@ mod tests {
             }]
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A Bash call as Claude Code reports one that exited nonzero (recorded
+    /// with 2.1.351).
+    fn failed_call(command: &str, printed: &str) -> HookInput {
+        tool_call(serde_json::json!({
+            "session_id": "s",
+            "hook_event_name": "PostToolUseFailure",
+            "tool_name": "Bash",
+            "tool_input": {"command": command},
+            "error": format!("Exit code 1\n{printed}"),
+            "is_interrupt": false
+        }))
+    }
+
+    #[test]
+    fn a_merge_is_a_receipt_though_a_later_command_failed() {
+        use inkling::domain::detect::Named;
+        let merged = noticed(
+            &failed_call("gh pr merge 45 --squash && cargo test", "test failed"),
+            &Config::default(),
+        );
+        assert_eq!(
+            merged.receipts,
+            [Receipt::Moved {
+                named: Named::Number {
+                    number: 45,
+                    repo: None
+                },
+                axis: inkling::domain::watch::Axis::State,
+            }]
+        );
+    }
+
+    #[test]
+    fn a_failed_command_watches_only_what_its_output_proves() {
+        use inkling::domain::detect::Why;
+        let url = "https://github.com/dpep/inkling/pull/12";
+        let created = noticed(
+            &failed_call("gh pr create --fill && cargo test", url),
+            &Config::default(),
+        );
+        assert_eq!(
+            created.touched,
+            [(
+                inkling::domain::model::Reference::pull_request(
+                    "github.com",
+                    "dpep",
+                    "inkling",
+                    12
+                ),
+                Why::Create
+            )]
+        );
+        let pushed = noticed(
+            &failed_call(
+                "git push && cargo test",
+                "To github.com:dpep/inkling.git\n   0d6376f..1a2b3c4  fix-it -> fix-it",
+            ),
+            &Config::default(),
+        );
+        assert_eq!(pushed.pushed.len(), 1);
+
+        // The push never ran; the links are its tests' own output.
+        let untested = failed_call("cargo test && git push", &format!("left: {url}"));
+        assert!(noticed(&untested, &Config::default()).touched.is_empty());
+        let untested = failed_call("cargo test && gh pr create", &format!("left: {url}"));
+        assert!(noticed(&untested, &Config::default()).touched.is_empty());
+        // Maybe a typo: nothing shows it exists.
+        let viewed = failed_call(&format!("gh pr view {url}"), "Could not resolve");
+        assert!(noticed(&viewed, &Config::default()).touched.is_empty());
+    }
+
+    #[test]
+    fn a_failed_command_recalls_only_what_its_output_proves() {
+        use inkling::recall::Note;
+        let notes = |command, printed| {
+            let input = failed_call(command, printed);
+            let config = Config::default();
+            let noticed = noticed(&input, &config);
+            captured(&input, &config, &noticed.touched, &noticed.receipts)
+        };
+        assert_eq!(
+            notes(
+                "acli jira workitem transition --key AI-1 --status Done",
+                "no"
+            ),
+            []
+        );
+        let created = notes(
+            "gh pr create --title Recall --body words && cargo test",
+            "https://github.com/dpep/inkling/pull/12",
+        );
+        assert!(
+            matches!(created.as_slice(), [Note::Did { action, .. }] if action == "opened"),
+            "{created:?}"
+        );
     }
 
     #[test]

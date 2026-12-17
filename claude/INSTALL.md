@@ -14,7 +14,7 @@ brew install dpep/tools/inkling   # or: cargo install inkling-dev
 /plugin install inkling@dpep
 ```
 
-That brings the four hooks and the skill.
+That brings the hooks and the skill.
 
 ## By hand
 
