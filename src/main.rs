@@ -2068,14 +2068,11 @@ fn keep_reading(
         beside.wake();
         beside.stopping()
     };
-    while !beside.stopping() {
-        match read(&stop) {
-            Ok(polled) if !polled.events.is_empty() => beside.wake(),
-            Ok(_) => {}
-            Err(error) => tracing::warn!(%error, "could not read watches"),
-        }
-        beside.nap(interval);
-    }
+    beside.rounds(interval, || match read(&stop) {
+        Ok(polled) if !polled.events.is_empty() => beside.wake(),
+        Ok(_) => {}
+        Err(error) => tracing::warn!(%error, "could not read watches"),
+    });
 }
 
 /// Which watches a `poll` reads.

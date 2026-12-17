@@ -34,7 +34,9 @@ let a running `inkling wait` finish before waiting on an issue: an older one pol
 - **A duration too long for a date is refused** instead of crashing: `watch --ttl`, `wait --timeout`,
   `recall --since` and the config's durations take at most 100 years.
 - **A crash while reading one source no longer leaves a server that looks healthy and never reads it
-  again.** It is logged as an error, and the server ends and is replaced.
+  again.** It is logged as an error, and the source is read again next time.
+- **Upgrading one of two installs no longer leaves an idle session with no server.** A newer build at
+  another path upgraded the store, and the old server stood down with nothing to take its place.
 - **`inkling watch slack:C…/<ts>` on a reply already watched reads it when one is due**, as watching
   it by its permalink does. And a reply first watched in that form learns its thread from a later
   permalink, so its replies are found. A channel asked for by its id is read too.

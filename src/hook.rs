@@ -752,6 +752,7 @@ mod tests {
         let server = |running: bool, ago: std::time::Duration| inkling::serve::Status {
             running,
             record: Some(inkling::serve::Record {
+                store: 0,
                 pid: 1,
                 started_at: now - chrono::TimeDelta::hours(1),
                 last_tick_at: Some(now - chrono::TimeDelta::from_std(ago).unwrap()),

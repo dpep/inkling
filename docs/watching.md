@@ -390,14 +390,14 @@ running server notices within a second rather than at its next wake.
   a loop. A successor can't immediately hand off again: its build and its
   start time are its own.
 
-- **A worker that panics ends the server**, which would otherwise look healthy
-  while one source was never read. The panic is logged at error (`a server
-  worker panicked`), the tick delivers what was already recorded, and the
-  server exits `panicked`. One that had run 10 minutes (`LASTED`) hands off at
-  once, so a rare bad answer costs an idle session only the gap. A younger one
-  doesn't: its successor would most likely panic the same way. The next session
-  to start, or tool call that touches something to watch, starts a server;
-  until then a prompt reads GitHub and Jira itself.
+- **A read that panics costs only its round.** The panic is logged at error (`a
+  read panicked`) and the source is read again next time, so the other sources
+  never notice. Ending the thread would leave a server that looks healthy and
+  never reads that source again; ending the server would silence the others.
+- **An older build at another path is waited out.** It stands down when it meets
+  a newer store, and can only start itself. So `serve.json` says which store its
+  server can read, and a newer build that finds an older one holding the lock
+  starts a server that waits up to two minutes for it.
 
 ```
 a new build was installed; standing down for it executable=…/inkling

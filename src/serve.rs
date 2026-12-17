@@ -15,6 +15,7 @@
 //! the lock does.
 
 use crate::adapters::lock::{FileLock, LockError};
+use crate::adapters::watches_json::VERSION;
 use crate::ports::{Clock, RealSleeper, Sleeper, SystemClock};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -30,9 +31,11 @@ use std::time::Duration;
 /// still prompt once it comes back.
 const MAX_BACKOFF_FACTOR: u32 = 8;
 
-/// How long a server must have run before one that ends in a panic is replaced
-/// at once, and so the least time between two such replacements.
-const LASTED: Duration = Duration::from_secs(600);
+/// How long to wait for a server from an older build to let go of the lock, as
+/// looks and the gap between them: two minutes, past the slowest read it has to
+/// finish first.
+const OUTLAST_LOOKS: u32 = 1200;
+const OUTLAST_LOOK: Duration = Duration::from_millis(100);
 
 #[derive(Debug, thiserror::Error)]
 pub enum ServeError {
@@ -207,8 +210,6 @@ pub enum Exit {
     /// A newer build wrote the store, but this one's executable is unchanged:
     /// a stale binary, or a downgrade. Handing off would start itself again.
     Superseded,
-    /// A worker panicked, so one source would never be read again.
-    Panicked,
 }
 
 impl Exit {
@@ -219,7 +220,6 @@ impl Exit {
             Exit::Signalled => "signalled",
             Exit::Replaced => "replaced",
             Exit::Superseded => "superseded",
-            Exit::Panicked => "panicked",
         }
     }
 }
@@ -240,15 +240,9 @@ impl Report {
     /// Whether to start a successor rather than leave it to the next hook.
     /// Only for the exits that are about the process, or that work arrived
     /// during: an idle session fires no hooks, so standing down with work left
-    /// is a silence. After a panic, only from a server that had lasted: one
-    /// that panics as it starts would start the next for ever.
+    /// is a silence.
     pub fn hands_off(&self) -> bool {
-        self.busy
-            && match self.exit {
-                Exit::Replaced | Exit::MaxLifetime | Exit::Idle => true,
-                Exit::Panicked => self.uptime >= LASTED,
-                Exit::Signalled | Exit::Superseded => false,
-            }
+        self.busy && matches!(self.exit, Exit::Replaced | Exit::MaxLifetime | Exit::Idle)
     }
 }
 
@@ -267,6 +261,10 @@ pub enum Outcome {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Record {
     pub pid: u32,
+    /// The newest store this server can read. Zero from a build that didn't
+    /// say.
+    #[serde(default)]
+    pub store: u32,
     pub started_at: DateTime<Utc>,
     pub last_tick_at: Option<DateTime<Utc>>,
     pub ticks: u32,
@@ -310,6 +308,13 @@ impl Status {
     }
 }
 
+/// Whether the server holding the lock is from a build too old for this one's
+/// store. It stands down once it sees the store, without a successor, since
+/// the only one it could start is itself.
+fn outdated(config: &Config) -> bool {
+    read_record(&config.status).is_some_and(|record| record.store < VERSION)
+}
+
 fn read_record(path: &Path) -> Option<Record> {
     serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
 }
@@ -327,8 +332,9 @@ pub enum Ensured {
 /// is the arbitration, not a case to guard against.
 pub fn ensure_running(config: &Config, args: &[&str], reason: &str) -> Result<Ensured, ServeError> {
     match FileLock::try_acquire(&config.lock)? {
-        None => Ok(Ensured::AlreadyRunning),
-        Some(lock) => {
+        // The one spawned waits for the lock: see `Serve::run`.
+        None if !outdated(config) => Ok(Ensured::AlreadyRunning),
+        lock => {
             // Released before spawning, or the child we just started would be
             // locked out by its own parent.
             drop(lock);
@@ -438,6 +444,20 @@ impl Beside<'_> {
         ring(self.doorbell);
     }
 
+    /// `round` after round, `interval` apart, until it is time to stop. One
+    /// that panics is logged and costs only itself: the thread ending would
+    /// leave a server that looks healthy and never reads its source again.
+    pub fn rounds(&self, interval: Duration, round: impl Fn()) {
+        while !self.stopping() {
+            // What it leaves half done is its own: the store is written whole
+            // or not at all.
+            if let Err(payload) = std::panic::catch_unwind(AssertUnwindSafe(&round)) {
+                tracing::error!(panicked = message(&*payload), "a read panicked");
+            }
+            self.nap(interval);
+        }
+    }
+
     /// Up to `duration`, until the loop wakes, or until it is time to stop.
     /// A wake during the worker's round ends its next nap at once.
     pub fn nap(&self, duration: Duration) {
@@ -464,7 +484,15 @@ impl Drop for Finished<'_> {
 
 impl Serve<'_> {
     pub fn run(&self) -> Result<Outcome, ServeError> {
-        let Some(_lock) = FileLock::try_acquire(&self.config.lock)? else {
+        let mut lock = FileLock::try_acquire(&self.config.lock)?;
+        for _ in 0..OUTLAST_LOOKS {
+            if lock.is_some() || !outdated(&self.config) || self.shutdown.requested() {
+                break;
+            }
+            self.sleeper.sleep(OUTLAST_LOOK);
+            lock = FileLock::try_acquire(&self.config.lock)?;
+        }
+        let Some(_lock) = lock else {
             tracing::info!(
                 lock = %self.config.lock.display(),
                 "another inkling is already serving; standing down"
@@ -475,6 +503,7 @@ impl Serve<'_> {
         let started = self.clock.now();
         let mut record = Record {
             pid: std::process::id(),
+            store: VERSION,
             started_at: started,
             last_tick_at: None,
             ticks: 0,
@@ -514,7 +543,6 @@ impl Serve<'_> {
 
         let done = AtomicBool::new(false);
         let woken: Vec<_> = self.beside.iter().map(|_| AtomicBool::new(false)).collect();
-        let panicked = AtomicBool::new(false);
         let exit = std::thread::scope(|scope| {
             for (worker, woken) in self.beside.iter().zip(&woken) {
                 let beside = Beside {
@@ -523,17 +551,7 @@ impl Serve<'_> {
                     woken,
                     doorbell: &self.config.doorbell,
                 };
-                let panicked = &panicked;
-                scope.spawn(move || {
-                    // What it leaves half done is this process's alone: the
-                    // server ends, and the store is written whole or not at all.
-                    let ran = std::panic::catch_unwind(AssertUnwindSafe(|| worker(&beside)));
-                    if let Err(payload) = ran {
-                        tracing::error!(panicked = message(&*payload), "a server worker panicked");
-                        panicked.store(true, Ordering::Relaxed);
-                        beside.wake();
-                    }
-                });
+                scope.spawn(move || worker(&beside));
             }
             let _finished = Finished(&done);
             loop {
@@ -589,10 +607,6 @@ impl Serve<'_> {
                 }
                 self.write_status(&record);
 
-                // After the tick, which delivered what the workers recorded.
-                if panicked.load(Ordering::Relaxed) {
-                    break Exit::Panicked;
-                }
                 if let Some(idle_since) = idle_since
                     && since(idle_since, now) >= self.config.idle_after
                 {
@@ -627,8 +641,14 @@ impl Serve<'_> {
         // minute. A session that arrived meanwhile saw the lock held and
         // started no server.
         let busy = match exit {
-            Exit::Idle if !self.beside.is_empty() => {
-                matches!(self.work.tick(), Ok(beat) if beat.pulse == Pulse::Busy)
+            Exit::Idle | Exit::Replaced | Exit::MaxLifetime
+                if idle_since.is_some() && !self.beside.is_empty() =>
+            {
+                match self.work.tick() {
+                    Ok(beat) if beat.pulse == Pulse::Superseded => exit == Exit::Replaced,
+                    Ok(beat) => beat.pulse == Pulse::Busy,
+                    Err(_) => false,
+                }
             }
             _ => idle_since.is_none(),
         };
@@ -1398,40 +1418,115 @@ mod tests {
     }
 
     #[test]
-    fn a_worker_that_panics_ends_the_server() {
-        // Serving on looked healthy to `status` and to every hook, and read
-        // nothing more from that source.
+    fn a_round_that_panics_costs_only_itself() {
         let scratch = Scratch::new("beside-panicked");
         let clock = FixedClock::at("2026-09-20T12:00:00Z");
-        let stopped = AtomicBool::new(false);
-        let broken = |_: &Beside| panic!("a worker fell over");
-        let fine = |beside: &Beside| {
-            while !beside.stopping() {
-                beside.nap(Duration::from_secs(60));
-            }
-            stopped.store(true, Ordering::Relaxed);
+        let rounds = AtomicU32::new(0);
+        let worker = |beside: &Beside| {
+            beside.rounds(Duration::ZERO, || {
+                if rounds.fetch_add(1, Ordering::Relaxed) == 0 {
+                    panic!("one bad answer");
+                }
+            });
         };
         let outcome = Serve {
             config: scratch.config(),
-            work: &|| Ok(Pulse::Busy.into()),
+            work: &|| Ok(Pulse::Idle.into()),
             clock: &clock,
             sleeper: &Walled(&clock),
             shutdown: &Never,
-            beside: &[&broken, &fine],
+            beside: &[&worker],
+        }
+        .run()
+        .expect("served");
+        assert!(matches!(outcome, Outcome::Served(report) if report.exit == Exit::Idle));
+        assert!(rounds.load(Ordering::Relaxed) > 1, "it read on");
+    }
+
+    #[test]
+    fn a_session_that_arrives_while_a_replaced_server_drains_gets_a_successor() {
+        let scratch = Scratch::new("replaced-draining");
+        let installed = scratch.0.join("inkling");
+        std::fs::write(&installed, "old").unwrap();
+        let clock = FixedClock::at("2026-09-20T12:00:00Z");
+        let arrived = AtomicBool::new(false);
+        let worker = |beside: &Beside| {
+            std::fs::write(scratch.0.join("new"), "a new build").unwrap();
+            std::fs::rename(scratch.0.join("new"), &installed).unwrap();
+            while !beside.stopping() {
+                beside.nap(Duration::from_secs(60));
+            }
+            arrived.store(true, Ordering::Relaxed);
+        };
+        let outcome = Serve {
+            config: Config {
+                executable: Some(installed.clone()),
+                idle_after: Duration::from_secs(3600),
+                ..scratch.config()
+            },
+            work: &|| {
+                Ok(match arrived.load(Ordering::Relaxed) {
+                    true => Pulse::Busy.into(),
+                    false => Pulse::Idle.into(),
+                })
+            },
+            clock: &clock,
+            sleeper: &Walled(&clock),
+            shutdown: &Never,
+            beside: &[&worker],
         }
         .run()
         .expect("served");
         let Outcome::Served(report) = outcome else {
             panic!("stood down")
         };
-        assert_eq!(report.exit, Exit::Panicked);
-        assert!(report.busy && !report.hands_off(), "it had only just begun");
-        assert!(stopped.load(Ordering::Relaxed), "the other worker ended");
-        let lasted = Report {
-            uptime: LASTED,
-            ..report
+        assert_eq!(report.exit, Exit::Replaced);
+        assert!(report.hands_off());
+    }
+
+    /// Lets go of the lock after a few naps, as an older server does.
+    struct LetsGo(std::cell::RefCell<Option<FileLock>>, Cell<u32>);
+
+    impl Sleeper for LetsGo {
+        fn sleep(&self, _: Duration) {
+            self.1.set(self.1.get() + 1);
+            if self.1.get() == 3 {
+                self.0.take();
+            }
+        }
+    }
+
+    #[test]
+    fn a_server_from_an_older_build_is_waited_out() {
+        // Installed at another path, it stands down and starts nothing.
+        let clock = FixedClock::at("2026-09-20T12:00:00Z");
+        let run = |name: &str, store: u32| {
+            let scratch = Scratch::new(name);
+            let config = scratch.config();
+            let held = FileLock::try_acquire(&config.lock).unwrap();
+            let record = serde_json::json!({
+                "pid": 1, "store": store, "started_at": clock.now(),
+                "last_tick_at": null, "ticks": 0, "failures": 0,
+            });
+            std::fs::write(&config.status, record.to_string()).unwrap();
+            let sleeper = LetsGo(held.into(), Cell::new(0));
+            let outcome = Serve {
+                config: Config {
+                    idle_after: Duration::ZERO,
+                    ..config
+                },
+                work: &|| Ok(Pulse::Idle.into()),
+                clock: &clock,
+                sleeper: &sleeper,
+                shutdown: &Never,
+                beside: &[],
+            }
+            .run()
+            .unwrap();
+            (matches!(outcome, Outcome::Served(_)), sleeper.1.get())
         };
-        assert!(lasted.hands_off(), "an idle session fires no hook");
+        assert_eq!(run("older", VERSION - 1), (true, 3));
+        assert_eq!(run("same", VERSION), (false, 0));
     }
 
     #[test]
@@ -1498,6 +1593,7 @@ mod tests {
             &config.status,
             &Record {
                 pid: 999_999,
+                store: VERSION,
                 started_at: "2026-09-20T12:00:00Z".parse().unwrap(),
                 last_tick_at: None,
                 ticks: 7,
@@ -1549,6 +1645,7 @@ mod tests {
             &config.status,
             &Record {
                 pid: 4242,
+                store: VERSION,
                 started_at: "2026-09-20T12:00:00Z".parse().unwrap(),
                 last_tick_at: None,
                 ticks: 0,
