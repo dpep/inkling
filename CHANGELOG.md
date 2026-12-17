@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 — 2026-12-16
 
 **Upgrading.** Update `inkling`, then the Claude Code plugin. If you wired the hooks by hand, add the
 `PreToolUse` and `PostToolUseFailure` entries from the README. `watches.json` becomes version 6 on
