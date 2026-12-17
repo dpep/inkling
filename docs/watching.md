@@ -1094,7 +1094,10 @@ was found.
 - **A reply's replies are the later ones.** A permalink to a reply carries
   `thread_ts`; the thread is read from that root and only replies after the
   watched message count. A thread is one conversation, and what came before
-  was already there when you asked.
+  was already there when you asked. The form Inkling prints leaves the root
+  out, so a reply watched that way shows none until its permalink is watched:
+  the watch then learns the thread and takes a new silent first reading. One
+  that knows its thread keeps it, whichever form names it next.
 - **A reader is told each reply once, on whichever watch reads it first.**
   Every watch keeps every reply that answers it. Each reader has a told set
   of Slack replies (channel and ts, on its subscriber record): when a reading

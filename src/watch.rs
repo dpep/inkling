@@ -128,7 +128,7 @@ impl Poller<'_> {
     /// `poll`, of `these` only: what `inkling watch` just registered, without
     /// paying for anything else that happens to be due.
     pub fn poll_these(&self, these: &[Reference], why: &str) -> Result<Polled, StoreError> {
-        let given = |r: &Reference| these.contains(r);
+        let given = |r: &Reference| these.iter().any(|this| this.same(r));
         // Somebody asked, so a read that just failed is worth another.
         let now = self.clock.now();
         self.store.update(now, |watches| watches.retry(these))?;
@@ -230,7 +230,7 @@ impl Poller<'_> {
         let now = self.clock.now();
         self.store.update(now, |watches| {
             let mut due = watches.due_now(now, floor);
-            due.retain(|reference| references.contains(reference));
+            due.retain(|due| references.iter().any(|reference| reference.same(due)));
             watches.tried(&due, now);
             due
         })
@@ -1354,6 +1354,31 @@ mod tests {
         assert_eq!(asked.failures.len(), 1, "`inkling watch` says why");
         h.clock.advance(TimeDelta::seconds(30));
         assert!(!work().skipped);
+    }
+
+    #[test]
+    fn a_threaded_reply_asked_for_by_its_printed_form_is_read_now() {
+        let threaded = Reference::SlackMessage {
+            channel: "C0123ABCD".into(),
+            ts: "1786596050.245879".into(),
+            thread: Some("1786596000.000001".into()),
+        };
+        let channel = |name: Option<&str>| Reference::SlackChannel {
+            channel: "C0E00000A".into(),
+            name: name.map(Into::into),
+        };
+        for (first, again) in [
+            (threaded, slack()),
+            (channel(Some("general")), channel(None)),
+        ] {
+            let h = Harness::new("printed-form");
+            h.slack.replied(&first, &[]);
+            h.watch(&first);
+            h.watch(&again);
+            let asked = h.poller().poll_these(&[again], "test").unwrap();
+            assert_eq!(asked.sightings.len(), 1, "{first:?}");
+            assert_eq!(asked.sightings[0].0, first, "and by the form that can");
+        }
     }
 
     /// Read `reference` whenever it comes due, and say how long after each of

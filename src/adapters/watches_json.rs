@@ -307,7 +307,8 @@ pub struct Subscriber {
 impl Watches {
     /// Start watching on `owner`'s behalf, or extend a watch already running.
     ///
-    /// Re-watching keeps the baseline: resetting it would swallow every
+    /// Re-watching keeps the baseline, unless this form is the first to say
+    /// which thread a reply is in: resetting it would swallow every
     /// transition since the original subscription, which is exactly what the
     /// caller was asking not to miss.
     ///
@@ -342,9 +343,10 @@ impl Watches {
                 misses: 0,
                 failures: 0,
             });
-        // A channel first watched by id takes its name once one is known.
-        if matches!(reference, Reference::SlackChannel { name: Some(_), .. }) {
-            entry.reference = reference.clone();
+        // Read without its thread, a reply showed no replies, so against that
+        // baseline every old one would be news.
+        if entry.reference.learn(reference) {
+            entry.seen = None;
         }
         entry.deadline = entry.deadline.max(deadline);
         entry.stirred_at = Some(now);
@@ -750,6 +752,10 @@ impl Watches {
                 .as_ref()
                 .is_some_and(|seen| seen.at > observed_at)
             {
+                continue;
+            }
+            // Begun before the watch learned its thread: it saw no replies.
+            if reference.clone().learn(&watch.reference) {
                 continue;
             }
             // Logged where it happens, so `inkling logs` explains both an
@@ -1199,12 +1205,7 @@ fn parse(raw: &str) -> Result<Watches, Unparsed> {
 /// One watch of the same thing from two: every reader and receipt, the later
 /// deadline and reading, and the reference that knows a name.
 fn merge(into: &mut Watch, other: Watch) {
-    if matches!(
-        other.reference,
-        Reference::SlackChannel { name: Some(_), .. }
-    ) {
-        into.reference = other.reference;
-    }
+    into.reference.learn(&other.reference);
     into.since = into.since.min(other.since);
     into.deadline = into.deadline.max(other.deadline);
     if other.seen.as_ref().map(|s| s.at) > into.seen.as_ref().map(|s| s.at) {
@@ -2970,6 +2971,36 @@ mod tests {
             panic!("a version 2 store parses")
         };
         assert_eq!(watches.watches[&pr(3).key()].misses, 0);
+    }
+
+    #[test]
+    fn the_fuller_form_of_a_message_fills_in_its_thread() {
+        let threaded = Reference::SlackMessage {
+            channel: "C0123ABCD".into(),
+            ts: "1786596050.245879".into(),
+            thread: Some("1786596000.000001".into()),
+        };
+        assert_eq!(slack().key(), threaded.key());
+        let stored = |watches: &Watches| watches.watches[&slack().key()].clone();
+
+        let mut watches = Watches::default();
+        watches.watch(&slack(), "s-1", forever(), now());
+        watches.record(&[(slack(), seen_message())], now());
+        watches.watch(&threaded, "s-1", forever(), now());
+        assert_eq!(watches.watches.len(), 1);
+        assert_eq!(stored(&watches).reference, threaded);
+        // Read without its thread, it could see no replies; every old one
+        // would be news against that baseline.
+        assert_eq!(stored(&watches).seen, None);
+        watches.record(&[(slack(), seen_message())], now());
+        assert_eq!(stored(&watches).seen, None, "nor one that was in flight");
+
+        watches.record(&[(threaded.clone(), seen_message())], now());
+        for again in [&slack(), &threaded] {
+            watches.watch(again, "s-2", forever(), now());
+            assert_eq!(stored(&watches).reference, threaded, "kept, {again:?}");
+            assert!(stored(&watches).seen.is_some(), "as is its baseline");
+        }
     }
 
     #[test]

@@ -887,7 +887,7 @@ fn run(cli: &Cli, counted: &mut Counted) -> Result<i32, String> {
                             for line in finished_already(&references, &polled, &watches.read()) {
                                 println!("{line}");
                             }
-                            for line in unread(&references, &polled) {
+                            for line in unread(&references, &polled, &watches.read()) {
                                 println!("could not read {line}");
                                 unreadable = true;
                             }
@@ -2230,7 +2230,8 @@ fn finished_already(
         .sightings
         .iter()
         .filter(|(reference, _)| {
-            asked.contains(reference) && !watches.watches.contains_key(&reference.key())
+            asked.iter().any(|asked| asked.same(reference))
+                && !watches.watches.contains_key(&reference.key())
         })
         .map(|(reference, sighting)| {
             format!(
@@ -2247,16 +2248,26 @@ fn finished_already(
 fn unread(
     asked: &[inkling::domain::model::Reference],
     polled: &inkling::watch::Polled,
+    watches: &inkling::adapters::watches_json::Watches,
 ) -> Vec<String> {
     let mut own = Vec::new();
     let mut whole: Vec<(&str, Vec<String>)> = Vec::new();
     for reference in asked {
+        // A failure names the watch, which may know a channel's name.
+        let reference = watches
+            .watches
+            .get(&reference.key())
+            .map_or(reference, |watch| &watch.reference);
         let mine = format!("{reference}: ");
         if let Some(line) = polled.failures.iter().find(|l| l.starts_with(&mine)) {
             own.push(line.clone());
             continue;
         }
-        if polled.sightings.iter().any(|(seen, _)| seen == reference) {
+        if polled
+            .sightings
+            .iter()
+            .any(|(seen, _)| seen.same(reference))
+        {
             continue;
         }
         let prefix = inkling::ports::ProviderError::prefix(reference);
@@ -2286,7 +2297,7 @@ fn typos(
 ) -> Vec<inkling::domain::model::Reference> {
     asked
         .iter()
-        .filter(|reference| polled.missing.contains(reference))
+        .filter(|reference| polled.missing.iter().any(|gone| gone.same(reference)))
         .filter(|reference| {
             watches
                 .watches
@@ -3215,7 +3226,7 @@ mod tests {
             ..Polled::default()
         };
         assert_eq!(
-            unread(&[pr(7)], &polled),
+            unread(&[pr(7)], &polled, &Watches::default()),
             ["github.com/dpep/inkling#7: not found or not visible"]
         );
     }
@@ -3246,6 +3257,41 @@ mod tests {
     }
 
     #[test]
+    fn what_became_of_a_watch_is_told_however_it_was_asked_for() {
+        // A channel prints as its name once that is known.
+        let channel = |name: Option<&str>| inkling::domain::model::Reference::SlackChannel {
+            channel: "C0E00000A".into(),
+            name: name.map(Into::into),
+        };
+        let now = chrono::Utc::now();
+        let mut watches = Watches::default();
+        let deadline = now + chrono::TimeDelta::hours(1);
+        watches.watch(&channel(Some("general")), "cli", deadline, now);
+        let asked = [channel(None)];
+        let failed = Polled {
+            failures: vec!["slack:#general: not found or not visible".into()],
+            missing: vec![channel(Some("general"))],
+            ..Polled::default()
+        };
+        assert_eq!(
+            unread(&asked, &failed, &watches),
+            ["slack:#general: not found or not visible"]
+        );
+        assert_eq!(super::typos(&asked, &failed, &watches).len(), 1);
+
+        let read = Polled {
+            sightings: vec![(channel(Some("general")), merged(7).1)],
+            failures: vec!["slack read failed: timed out".into()],
+            ..Polled::default()
+        };
+        assert!(unread(&asked, &read, &watches).is_empty(), "it was read");
+        assert_eq!(
+            finished_already(&asked, &read, &Watches::default()).len(),
+            1
+        );
+    }
+
+    #[test]
     fn watching_something_whose_whole_provider_failed_says_why() {
         let jira = |key: &str| inkling::domain::model::Reference::JiraIssue { key: key.into() };
         let polled = Polled {
@@ -3257,7 +3303,11 @@ mod tests {
             ..Polled::default()
         };
         assert_eq!(
-            unread(&[jira("AI-1"), jira("AI-2"), pr(7)], &polled),
+            unread(
+                &[jira("AI-1"), jira("AI-2"), pr(7)],
+                &polled,
+                &Watches::default()
+            ),
             ["AI-1, AI-2: jira request failed: running `acli`: no answer within 5s"]
         );
     }

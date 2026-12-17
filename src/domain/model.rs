@@ -103,6 +103,43 @@ impl Reference {
             other => other.to_string(),
         }
     }
+
+    /// Whether `other` names the same thing, however fully. `==` also compares
+    /// what only says how to read or print it: a thread, a channel's name.
+    pub fn same(&self, other: &Reference) -> bool {
+        self.key() == other.key()
+    }
+
+    /// Take from another form of the same reference what this one lacks: a
+    /// channel's name, or a message's thread. Whether it took a thread, which
+    /// is when its replies can first be read.
+    pub fn learn(&mut self, other: &Reference) -> bool {
+        match (self, other) {
+            // The later name wins: a channel can be renamed.
+            (
+                Reference::SlackChannel { name, .. },
+                Reference::SlackChannel {
+                    name: Some(known), ..
+                },
+            ) => {
+                *name = Some(known.clone());
+                false
+            }
+            (
+                Reference::SlackMessage {
+                    thread: thread @ None,
+                    ..
+                },
+                Reference::SlackMessage {
+                    thread: Some(root), ..
+                },
+            ) => {
+                *thread = Some(root.clone());
+                true
+            }
+            _ => false,
+        }
+    }
 }
 
 impl fmt::Display for Reference {
