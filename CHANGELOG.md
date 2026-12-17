@@ -19,6 +19,8 @@ its first write; an older build then leaves it alone and says so.
   named it.
 - **Somebody else's move right after yours is pushed.** You approved and @alice merged before the
   next reading, and the merge was taken for yours. Only the state your command leads to is.
+- **Every merge and transition on a line is yours**, not just the first: `gh pr merge 42 && gh pr
+  merge 43` pushed the second back to you.
 - **A merge or transition is yours even when a later command on the same line fails.** `gh pr merge
   42 && make test` with failing tests left no receipt, so your own merge was pushed back to you.
   A pull request such a line opened or pushed to is watched, too.
