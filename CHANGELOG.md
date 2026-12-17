@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.0 — 2026-12-17
 
 **Upgrading.** `watches.json` becomes version 7 on its first write; an older build then leaves it
 alone and says so. Update every copy of `inkling` on the machine before running more than one, and
