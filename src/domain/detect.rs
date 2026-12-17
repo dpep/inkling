@@ -91,15 +91,26 @@ pub fn parse_target(arg: &str, hosts: &[String]) -> Result<Target, String> {
 /// would swallow channel handles of the same shape.
 pub(crate) fn parse_jira(arg: &str) -> Option<Reference> {
     let key = match arg.split_once("/browse/") {
-        Some((site, tail)) if site.to_lowercase().contains("atlassian.net") => {
-            tail.split(['/', '?', '#']).next()?
-        }
+        Some((site, tail)) if is_jira_site(site) => tail.split(['/', '?', '#']).next()?,
         Some(_) => return None,
         None => arg,
     };
     is_jira_key(key).then(|| Reference::JiraIssue {
         key: key.to_string(),
     })
+}
+
+/// A site and nothing else, so a sentence that ends in a link isn't one.
+fn is_jira_site(site: &str) -> bool {
+    let site = site.to_lowercase();
+    let host = ["https://", "http://"]
+        .iter()
+        .find_map(|scheme| site.strip_prefix(scheme))
+        .unwrap_or(&site);
+    host.ends_with(".atlassian.net")
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
 }
 
 fn is_jira_key(key: &str) -> bool {
@@ -334,7 +345,8 @@ pub fn worth_reading(command: &str) -> bool {
 ///
 /// Narrow on purpose, because the cost of being wrong is a session told about
 /// something it never asked for. A reference is taken from a URL, which is
-/// unambiguous, or from a Jira key that was an *argument* to `acli`. Never
+/// unambiguous, or from a Jira key that was an *argument* to `acli`, or whose
+/// browse URL was an argument to anything that could open it. Never
 /// from a key-shaped word in arbitrary output: `UTF-8`, `SHA-256` and
 /// `CVE-2024` are all issue keys as far as the shape goes.
 pub fn touched(command: &str, output: &str, hosts: &[String]) -> Vec<(Reference, Why)> {
@@ -420,24 +432,58 @@ pub fn touched(command: &str, output: &str, hosts: &[String]) -> Vec<(Reference,
             add(reference, Why::Push);
         }
     }
-    if let Some(words) = run(command, JIRA_COMMAND) {
+    for words in runs(command, JIRA_COMMAND) {
         let literal: Vec<&str> = words.iter().filter_map(Word::literal).collect();
         let why = match literal.as_slice() {
             ["comment", "create", ..] => Why::JiraComment,
             _ => Why::JiraIssue,
         };
-        for word in literal.iter().flat_map(|word| word.split('=')) {
+        for word in targets(&words).flat_map(|word| word.split('=')) {
             if let Some(reference) = parse_jira(word) {
                 add(reference, why);
             }
         }
     }
-    for word in command.split_whitespace() {
-        if word.contains(BROWSE)
-            && let Some(reference) = parse_jira(word)
-        {
-            add(reference, Why::Browse);
+    for reference in browsed(command) {
+        add(reference, Why::Browse);
+    }
+    found
+}
+
+/// The issues whose browse URL is an argument of a command the line runs. Not
+/// `git`'s or `gh`'s: neither opens a Jira link, so there it is prose. Nor
+/// `acli`'s, whose `touched` reads past its own.
+fn browsed(command: &str) -> Vec<Reference> {
+    if !command.contains(BROWSE) {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    for text in shell::commands(command) {
+        // What such a word leads is listed as a command of its own.
+        if shell::leads(&text) {
+            continue;
         }
+        let words = shell::words(&text).unwrap_or_default();
+        let Some((name, words)) = shell::unwrapped(&words).split_first() else {
+            continue;
+        };
+        if matches!(
+            name.literal().map(shell::command_name),
+            Some("git" | "gh" | "acli")
+        ) {
+            continue;
+        }
+        found.extend(
+            words
+                .iter()
+                .filter_map(Word::literal)
+                .map(|word| match word.split_once('=') {
+                    Some((flag, value)) if flag.starts_with('-') => value,
+                    _ => word,
+                })
+                .filter(|word| word.contains(BROWSE))
+                .filter_map(parse_jira),
+        );
     }
     found
 }
@@ -550,21 +596,28 @@ fn runs(command: &str, verb: &str) -> impl Iterator<Item = Vec<Word>> {
 /// command touched. Likewise `gh pr view`'s output is skipped by the caller,
 /// since it prints the body.
 fn arguments(words: &[Word]) -> String {
-    let mut named = Vec::new();
-    // A word only the shell knows reads as `$`: it may name anything.
-    let mut words = words.iter().map(|word| word.literal().unwrap_or("$"));
-    while let Some(word) = words.next() {
-        let flag = word.split_once('=').map_or(word, |(flag, _)| flag);
-        if !PROSE.contains(&flag) {
-            named.push(word);
-        } else if flag == word {
-            words.next();
-        }
-    }
-    named.join(" ")
+    targets(words).collect::<Vec<_>>().join(" ")
 }
 
-/// The `gh pr` flags whose value is prose, or the file it is read from.
+/// `words` less every prose flag and its value.
+fn targets(words: &[Word]) -> impl Iterator<Item = &str> {
+    // A word only the shell knows reads as `$`: it may name anything.
+    let mut words = words.iter().map(|word| word.literal().unwrap_or("$"));
+    std::iter::from_fn(move || {
+        loop {
+            let word = words.next()?;
+            let flag = word.split_once('=').map_or(word, |(flag, _)| flag);
+            if !PROSE.contains(&flag) {
+                return Some(word);
+            }
+            if flag == word {
+                words.next();
+            }
+        }
+    })
+}
+
+/// The flags whose value is prose, or the file it is read from.
 const PROSE: [&str; 7] = [
     "-b",
     "--body",
@@ -1275,6 +1328,7 @@ mod tests {
             "example.atlassian.net/browse/AI-1",
             "https://example.atlassian.net/browse/AI-1?focusedCommentId=9",
             "https://example.atlassian.net/browse/AI-1#comment",
+            "HTTPS://Example.atlassian.net/browse/AI-1",
         ] {
             assert_eq!(target(url).unwrap(), issue("AI-1"), "{url}");
         }
@@ -1293,6 +1347,7 @@ mod tests {
     fn a_malformed_jira_url_errors_rather_than_becoming_a_channel() {
         assert!(target("https://example.atlassian.net/browse/nonsense").is_err());
         assert!(target("https://example.atlassian.net/jira/software").is_err());
+        assert!(target("https://atlassian.net.example.com/browse/AI-1").is_err());
     }
 
     #[test]
@@ -1571,7 +1626,7 @@ mod touched_tests {
     }
 
     #[test]
-    fn a_browse_url_is_unambiguous_wherever_it_sits() {
+    fn a_browse_url_is_an_issue_where_something_opens_it() {
         assert_eq!(
             names("open https://example.atlassian.net/browse/AI-42", ""),
             ["AI-42"]

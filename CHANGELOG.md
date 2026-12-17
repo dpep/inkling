@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Mentioning a Jira link no longer watches the issue.** A browse URL anywhere in a command started
+  a watch, including in a commit message, a pull request body or a heredoc. Now it counts only as an
+  argument of a command that runs, like `open <url>`.
+- **Every `acli jira workitem` on a line is watched**, not just the first.
+
 ## 0.6.0 — 2026-12-16
 
 **Upgrading.** Update `inkling`, then the Claude Code plugin. If you wired the hooks by hand, add the

@@ -895,8 +895,10 @@ tool call:
   immediately. The one lookup is below, and it is allowed because it is rare
   and the hook runs async.
 - **Narrow rather than clever.** References come from URLs, which are
-  unambiguous, from Jira keys only where they were arguments to `acli`, and
-  from the branches git itself reports a push landed. Bare `KEY-123` in
+  unambiguous, from Jira keys only where they were arguments to `acli` or
+  their browse URL was the whole of an argument, and from the branches git
+  itself reports a push landed. `git` and `gh` open no Jira link, so one in
+  their arguments is a message or a body. Bare `KEY-123` in
   output is not read: `UTF-8`, `SHA-256` and `CVE-2024` are all issue keys by
   shape. `gh pr list` is excluded because it names everybody's pull requests,
   not the caller's.

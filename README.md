@@ -377,6 +377,8 @@ argument doesn't, nor does one in a heredoc or a comment.
 - `gh pr list` is not read at all: it names everybody's.
 - `acli jira workitem`: a Jira key only where it is an argument. Never a key-shaped word in
   output, where `UTF-8`, `SHA-256` and `CVE-2024` all qualify.
+- A Jira browse URL that is an argument by itself: `open https://you.atlassian.net/browse/AI-123`.
+  Not inside a longer argument, and not to `git` or `gh`, where it is prose.
 - The Slack send tool (`mcp__claude_ai_Slack__slack_send_message`, or your `[slack.mcp]`
   server's): the message it posted, by the permalink in its result into the channel it was told
   to post to. A link inside the message doesn't count.
