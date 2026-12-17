@@ -2,7 +2,7 @@
 name = "inkling-dev"
 version = "0.6.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.89"
 description = "Tells an agent when a pull request, Jira issue or Slack message it cares about changes."
 license = "MIT"
 repository = "https://github.com/dpep/inkling"

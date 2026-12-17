@@ -238,6 +238,15 @@ fn scan(line: &str, offset: usize, depth: usize, found: &mut Found) {
     let mut i = 0;
     while i < b.len() {
         let c = b[i];
+        if c == b'$'
+            && let Some(end) = arithmetic(line, i, &parens)
+        {
+            if let Some(Frame::Code(code)) = stack.last_mut() {
+                code.begin(i, offset);
+            }
+            i = end + 1;
+            continue;
+        }
         let mut push = None;
         let mut pop = false;
         match stack.last_mut() {
@@ -245,7 +254,6 @@ fn scan(line: &str, offset: usize, depth: usize, found: &mut Found) {
             Some(Frame::Double) => match c {
                 b'"' => pop = true,
                 b'\\' => i += 1,
-                b'$' if let Some(end) = arithmetic(line, i, &parens) => i = end,
                 b'$' if b.get(i + 1) == Some(&b'(') => {
                     i += 1;
                     push = Some(Frame::Code(Code::new(Some(b')'))));
@@ -294,10 +302,6 @@ fn scan(line: &str, offset: usize, depth: usize, found: &mut Found) {
                     i += 1;
                 }
                 b'(' => push = Some(Frame::Code(Code::new(Some(b')')))),
-                b'$' if let Some(end) = arithmetic(line, i, &parens) => {
-                    code.begin(i, offset);
-                    i = end;
-                }
                 // ANSI-C quoting, where `\'` doesn't close it.
                 b'$' if b.get(i + 1) == Some(&b'\'') => {
                     code.begin(i, offset);

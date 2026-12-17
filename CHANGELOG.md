@@ -25,6 +25,8 @@ let a running `inkling wait` finish before waiting on an issue: an older one pol
 
 ### Fixed
 
+- **Building needs Rust 1.89 or later**, which `rust-version` now says. It said 1.88, and 0.6.0
+  didn't build with that or with 1.89.
 - **A watch that can't be read is tried less and less often.** A Jira key that doesn't resolve cost
   an `acli` every 30 seconds for as long as it was watched, and a Slack connector that was logged
   out a paid call every five minutes. The wait now doubles with each failure, up to 10 minutes for
