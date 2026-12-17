@@ -64,11 +64,9 @@ impl AcliShell {
     }
 }
 
-/// How long one issue gets. Measured against this machine's `acli`: 1.5s for
-/// the answer, authenticated or not. A read that takes longer than this has
-/// stopped being a read — and a poll does one of these per watched issue, so
-/// an unbounded one is an unbounded tick.
-const VIEW_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+/// How long one issue gets. Well past a slow site's usual answer, since a read
+/// cut short is a transition told late; docs/watching.md has the measurements.
+const VIEW_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// How many `acli` calls run at once. One at a time, a handful of watched
 /// issues held a whole poll — and the pull requests read beside them — for

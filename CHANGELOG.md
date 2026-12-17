@@ -28,6 +28,7 @@ its first write; an older build then leaves it alone and says so.
 - **A slow or unreachable Jira no longer delays pull request news, nor GitHub Jira's.** The
   resident server reads each source on its own thread, and Jira four issues at a time, so one that
   hangs holds up at most three others.
+- **`acli` gets 10 seconds to answer, up from 5.** On a slow Jira site many reads were cut short.
 
 ## 0.5.1 — 2026-12-04
 

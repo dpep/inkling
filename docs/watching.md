@@ -1676,7 +1676,7 @@ And the caps, which is what the worst case is made of:
 | waiting for the data lock | **250ms**, then `the store was busy` (`PATIENCE`) |
 | a prompt hook's refresh, all of it | **3s**, then `gave up refreshing watches` (`REFRESH_BUDGET`) |
 | a token command | **2s** (`gh auth token` measures 27ms) |
-| one `acli` read | **5s** (measures 1.5s) |
+| one `acli` read | **10s** (measures 1.5s here; 3.4s median on one site, where a 5s cap cut off at least a tenth) |
 | reading the hook payload from stdin | **2s** |
 | a connect or a write to a session socket | **3s** each |
 | messages pushed to one session | **5 per 5 minutes** (`PUSH_BUDGET`) |
@@ -1692,7 +1692,7 @@ lookup and one more lock — off the session's clock, since that hook is async.
 
 **The prompt hook refreshes only when no server is ticking** (decided
 2026-11-18). Giving up at 3s abandons the refresh's thread, but not the
-`acli` children it started: their 5s timeout is enforced by a thread of the
+`acli` children it started: their timeout is enforced by a thread of the
 hook process, which has exited. Four at a time, a hung `acli` left four
 orphans per prompt, without limit. A running server keeps readings fresh in a
 process that lives to time them out, so the hook only reads beside one; with
