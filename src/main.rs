@@ -1795,7 +1795,7 @@ fn hook(event: HookEvent, config: &Config, common: &Common) -> Result<(), String
                     file.take(&input.session_id, clock.now())
                 })
                 .map_err(|e| e.to_string())?;
-            if let Some(news) = news(&due) {
+            if let Some(news) = news(&due, &input.session_id) {
                 println!("{news}");
             }
             Ok(())
@@ -1826,8 +1826,15 @@ fn unmutes_at_start(source: &str) -> bool {
 /// What a prompt owes the session, worded and grouped as a push is, so news
 /// reads the same whichever way it arrived. `None` when nothing is owed: this
 /// runs on every prompt, and the common case must add nothing to it.
-fn news(due: &[inkling::domain::watch::Event]) -> Option<String> {
-    let due: Vec<_> = due.iter().collect();
+///
+/// What the session did itself is no news to it, here or pushed. A comment is
+/// told: it is known only by its account, so it may be the person's.
+fn news(due: &[inkling::domain::watch::Event], reader: &str) -> Option<String> {
+    use inkling::domain::watch::Axis;
+    let due: Vec<_> = due
+        .iter()
+        .filter(|event| event.axis == Axis::Comments || !event.receipt_for.contains(reader))
+        .collect();
     (!due.is_empty()).then(|| inkling::push::digest(&due))
 }
 
@@ -4062,10 +4069,24 @@ mod tests {
             after: None,
             audience: Default::default(),
         };
-        assert_eq!(news(&[]), None, "nothing owed prints nothing");
-        let said = news(&[reaction(1, "dart"), reaction(2, "+1")]).unwrap();
+        assert_eq!(news(&[], "s"), None, "nothing owed prints nothing");
+        let said = news(&[reaction(1, "dart"), reaction(2, "+1")], "s").unwrap();
         assert_eq!(said.lines().count(), 1, "{said}");
         assert!(said.contains("2 reactions :dart: :+1:"), "{said}");
+    }
+
+    #[test]
+    fn a_prompt_leaves_out_what_the_session_did_itself() {
+        use inkling::domain::watch::{Axis, Event};
+        let mine = |axis, from, to| Event {
+            receipt_for: ["s".to_string()].into(),
+            ..event(pr42(), axis, from, to, "by @me")
+        };
+        let merged = [mine(Axis::State, "open", "merged")];
+        assert_eq!(news(&merged, "s"), None);
+        assert!(news(&merged, "t").is_some(), "another session's is news");
+        let comment = [mine(Axis::Comments, "0", "1")];
+        assert!(news(&comment, "s").is_some(), "maybe typed on the web");
     }
 
     #[test]

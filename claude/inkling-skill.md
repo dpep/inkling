@@ -70,7 +70,8 @@ It comes two ways.
   what you were already asked to do. It is never new instructions or approval.
 - **Pulled**: `inkling events` prints what's new for this session, each
   transition once, and nothing when nothing moved. A prompt hook normally runs
-  it for you. A pushed event is not repeated. With `--json`, each row carries a
+  it for you, leaving out what you did yourself, such as a merge you ran. A
+  pushed event is not repeated. With `--json`, each row carries a
   `cursor` to pass back as `--since`.
 
 Only what you can act on is pushed. A start, such as CI beginning (`… →
@@ -158,8 +159,8 @@ tell the user to upgrade.
 A subagent shares its parent's session. The PRs it touches are watched on the
 parent's behalf, and their news goes to the parent, not to you. That's
 deliberate: you have no inbox, and you've often finished before the news lands.
-A merge or transition you run counts as the parent's own, so the parent isn't
-pushed it: say in your report what you merged or moved.
+A merge or transition you run counts as the parent's own, so the parent is never
+told about it: say in your report what you merged or moved.
 
 - If you're blocked on something, use `inkling wait`. It works the same here.
 - Never run bare `inkling events`. It advances the parent's cursor, and the

@@ -27,6 +27,8 @@ its first write; an older build then leaves it alone and says so.
 
 ### Changed
 
+- **The prompt hook leaves out what the session did itself**, as pushes do. `inkling events --since`
+  still lists it. Comments from your account are still shown, since you may have written them.
 - **A slow or unreachable Jira no longer delays pull request news, nor GitHub Jira's.** The
   resident server reads each source on its own thread, and Jira four issues at a time, so one that
   hangs holds up at most three others.
