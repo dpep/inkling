@@ -160,25 +160,16 @@ enum Command {
     /// when — never a snapshot.
     ///
     /// Every reader has its own stream: you are told about the things you are
-    /// watching, and nothing else. `--subscriber <id>` keeps your place here,
-    /// for a caller with nowhere to put one; `--since <cursor>` resumes from
-    /// a cursor you kept, which `--json` prints on every row. With neither,
-    /// the reader is the session you are in, or the terminal you are at.
+    /// watching, and nothing else. The reader is the session you are in, or
+    /// the terminal you are at, and Inkling keeps its place. `--since
+    /// <cursor>` resumes from a cursor you kept instead, which `--json`
+    /// prints on every row, and moves nobody's place.
     ///
     /// Exits 0 whether or not anything had changed.
     Events {
         /// Resume from a cursor a previous run printed, e.g. `cli:7`.
-        #[arg(long, conflicts_with = "subscriber", value_parser = parse_cursor)]
+        #[arg(long, value_parser = parse_cursor)]
         since: Option<inkling::domain::watch::Cursor>,
-        /// A named cursor Inkling keeps, e.g. a session id.
-        #[arg(long)]
-        subscriber: Option<String>,
-        /// Look upstream first for watches that are due a reading, but never
-        /// for one younger than this. A watch is due at 1/24 of how long it
-        /// has been quiet, between 1m and 60m. Fresh readings cost nothing
-        /// but a local file read.
-        #[arg(long, default_value = "60s", value_parser = inkling::config::parse_duration)]
-        refresh: std::time::Duration,
         /// Emit the events as a JSON array.
         #[arg(long)]
         json: bool,
@@ -828,7 +819,7 @@ fn run(cli: &Cli, counted: &mut Counted) -> Result<i32, String> {
             let clock = SystemClock;
             let mut refused = Vec::new();
             let mut unreadable = false;
-            let owner = reader(None, TERMINAL, &watches.read());
+            let owner = reader(TERMINAL, &watches.read());
 
             if !targets.is_empty() {
                 let known = known(&watches.read());
@@ -938,7 +929,7 @@ fn run(cli: &Cli, counted: &mut Counted) -> Result<i32, String> {
             }
             let watches = watch_store(&cli.common);
             let clock = SystemClock;
-            let owner = reader(None, TERMINAL, &watches.read());
+            let owner = reader(TERMINAL, &watches.read());
 
             if *all {
                 let dropped = watches
@@ -988,8 +979,6 @@ fn run(cli: &Cli, counted: &mut Counted) -> Result<i32, String> {
         }
         Command::Events {
             since,
-            subscriber,
-            refresh,
             json,
             ndjson,
         } => {
@@ -998,8 +987,7 @@ fn run(cli: &Cli, counted: &mut Counted) -> Result<i32, String> {
 
             // Only when the readings have aged: resolving the GitHub token
             // shells out, and this runs on every prompt.
-            let refresh = TimeDelta::from_std(*refresh).unwrap_or(TimeDelta::zero());
-            if watches.read().due(clock.now(), refresh) {
+            if watches.read().due(clock.now(), FRESH_FOR) {
                 // A provider that can't be reached is a log line, not a
                 // failure — a blip must not cost an agent its turn.
                 let serving = serve_config(&config, &cli.common);
@@ -1012,7 +1000,7 @@ fn run(cli: &Cli, counted: &mut Counted) -> Result<i32, String> {
                     &watches,
                     &recall_store(&cli.common),
                     &clock,
-                    Reading::Stale(refresh),
+                    Reading::Stale(FRESH_FOR),
                     slack,
                     "events",
                 ) {
@@ -1034,7 +1022,7 @@ fn run(cli: &Cli, counted: &mut Counted) -> Result<i32, String> {
                     (owner, due)
                 }
                 None => {
-                    let owner = reader(subscriber.as_deref(), TERMINAL, &watches.read());
+                    let owner = reader(TERMINAL, &watches.read());
                     let due = watches
                         .update(clock.now(), |file| file.take(&owner, clock.now()))
                         .map_err(|e| e.to_string())?;
@@ -1449,14 +1437,7 @@ const SESSION_ENV: &str = "CLAUDE_CODE_SESSION_ID";
 /// the calling process holds. (A subagent's Bash has its own session id and
 /// its parent's socket.) Failing that, the session id Claude Code exports.
 /// Failing that, the person at the terminal.
-fn reader(
-    explicit: Option<&str>,
-    fallback: &str,
-    watches: &inkling::adapters::watches_json::Watches,
-) -> String {
-    if let Some(id) = explicit {
-        return id.to_string();
-    }
+fn reader(fallback: &str, watches: &inkling::adapters::watches_json::Watches) -> String {
     if let Some(socket) = std::env::var_os(SOCKET_ENV)
         && let Some(subscriber) = watches.subscriber_at(std::path::Path::new(&socket))
     {
@@ -1505,7 +1486,7 @@ fn reader_named(
         [one] => Ok(one.to_string()),
         [] => Err(format!(
             "{name}: no reader's id is or starts with that. One that never subscribed, \
-             or was silent for {} days, has no cursor; start again with --subscriber",
+             or was silent for {} days, has no cursor; `inkling events` without --since starts from what is new",
             inkling::adapters::watches_json::SUBSCRIBER_RETENTION.num_days(),
         )),
         many => Err(format!(
@@ -2062,6 +2043,9 @@ fn keep_reading(
         Err(error) => tracing::warn!(%error, "could not read watches"),
     });
 }
+
+/// How old a reading may be before `events` or a prompt reads again.
+const FRESH_FOR: TimeDelta = TimeDelta::seconds(60);
 
 /// Which watches a `poll` reads.
 enum Reading<'a> {
@@ -3593,7 +3577,6 @@ mod tests {
             ["watch", "AI-1", "--ttl"],
             ["wait", "42", "--timeout"],
             ["wait", "42", "--interval"],
-            ["events", "--json", "--refresh"],
         ] {
             let parsed = |duration: &str| {
                 let args = ["inkling"].iter().chain(&args).chain([&duration]);

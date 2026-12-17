@@ -285,8 +285,7 @@ A cursor names the stream as well as the position, so it can't point at somebody
 
 ```sh
 inkling events                          # what's new for me
-inkling events --subscriber abc-123     # ...for that session; Inkling keeps the place
-inkling events --since abc-123:12       # ...from a cursor you kept; it never moves
+inkling events --since abc-123:12       # what's new since a cursor you kept; moves nobody's place
 inkling events --json                   # every row carries the cursor it leaves you at, and `lookup`
 inkling events --ndjson                 # one object per line
 ```
@@ -361,7 +360,7 @@ whether one is up.
 
 A `watch` from a plain terminal starts nothing in the background. There, `inkling events` does the
 reading itself: before it answers, it reads upstream any watch that is due and whose last reading
-is more than a minute old (`--refresh`).
+is more than a minute old.
 
 A watch is read at 1/24 of how long it has been quiet: every minute while it is moving, hourly
 once it has sat still for a day. It goes back to every minute the moment a session touches it

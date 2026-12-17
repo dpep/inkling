@@ -1,6 +1,6 @@
 //! Telling a running session what moved, instead of waiting to be asked.
 //!
-//! Pull already works: `inkling events --subscriber <id>` hands a session each
+//! Pull already works: `inkling events` hands a session each
 //! transition once. Its two limits are the reason this exists — readings can
 //! be a refresh window old when the prompt arrives, and a session that is
 //! waiting rather than working never runs a prompt hook at all.

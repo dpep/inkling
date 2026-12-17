@@ -79,7 +79,8 @@ Two more have since joined it, each one sentence long:
 - **The cursor is a stream and a place in it.** `events --since <owner>:<n>`
   returns everything after `n` that is addressed to `<owner>`; `--json` puts
   the token it leaves you at on every row, so there is nothing to keep in
-  sync. `--subscriber <id>` keeps that place here instead.
+  sync. Without it, Inkling keeps the reader's place. No option names another
+  reader's: reading would move it, and its session would miss that news.
 
 ## The no-rollup gap, and what carrying it over costs
 
@@ -514,9 +515,9 @@ why it is a placeholder.
   and a reply landing meanwhile is taken into the silent first reading.
   Where the FIFO can't be made, a nap is capped at the interval — the old
   cadence.
-- **`--refresh` is a floor under the schedule, not a schedule of its own.**
-  `events --refresh D` and the prompt hook (60s) read only the watches the
-  schedule says are due, and never one younger than `D`. The other choice —
+- **A pull's 60s is a floor under the schedule, not a schedule of its own.**
+  `events` and the prompt hook read only the watches the schedule says are
+  due, and never one younger than that (`FRESH_FOR`). The other choice —
   the shorter of the two — would put every watch back on one-minute readings
   whenever someone was typing, which is the cost the schedule exists to
   remove. A pull (60s) and the schedule's floor (1 minute) coincide, so the

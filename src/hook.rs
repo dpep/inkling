@@ -1,10 +1,10 @@
 //! What inkling does when Claude Code calls one of its hooks.
 
 use crate::{
-    Common, HookEvent, Reading, SOCKET_ENV, ensure_serving, poll, reader, recall_store,
+    Common, FRESH_FOR, HookEvent, Reading, SOCKET_ENV, ensure_serving, poll, reader, recall_store,
     serve_config, stamp, subscribe, unsubscribe, watch_store,
 };
-use chrono::{DateTime, SubsecRound, TimeDelta, Utc};
+use chrono::{DateTime, SubsecRound, Utc};
 use inkling::adapters::github::GitHubProvider;
 use inkling::adapters::slack_claude;
 use inkling::config::Config;
@@ -155,7 +155,6 @@ fn refresh_within(
     config: Config,
     path: &std::path::Path,
     recall: inkling::recall::Recall,
-    refresh: TimeDelta,
 ) {
     let path = path.to_path_buf();
     let polled = within(budget, move || {
@@ -165,7 +164,7 @@ fn refresh_within(
             &store,
             &recall,
             &SystemClock,
-            Reading::Stale(refresh),
+            Reading::Stale(FRESH_FOR),
             None,
             "prompt",
         )
@@ -215,22 +214,14 @@ pub(crate) fn hook(event: HookEvent, config: &Config, common: &Common) -> Result
             revive(&input.session_id, config, common);
             // The pull leg, and the reason push is allowed to be lossy: if a
             // message was held or refused, this is where it turns up.
-            let refresh = TimeDelta::seconds(60);
             let serve = serve_config(config, common);
             let server = inkling::serve::read_status(&serve);
-            if refreshes_at_prompt(
-                &server,
-                serve.interval,
-                &watches.read(),
-                clock.now(),
-                refresh,
-            ) {
+            if refreshes_at_prompt(&server, serve.interval, &watches.read(), clock.now()) {
                 refresh_within(
                     REFRESH_BUDGET,
                     config.clone(),
                     watches.path(),
                     recall_store(common),
-                    refresh,
                 );
             }
             let due = watches
@@ -255,9 +246,8 @@ fn refreshes_at_prompt(
     interval: std::time::Duration,
     watches: &inkling::adapters::watches_json::Watches,
     now: DateTime<Utc>,
-    floor: TimeDelta,
 ) -> bool {
-    inkling::watch::due_without_bridge(watches, now, floor) && !server.ticking(now, interval)
+    inkling::watch::due_without_bridge(watches, now, FRESH_FOR) && !server.ticking(now, interval)
 }
 
 /// Whether `SessionStart` undoes an unsubscribe: starting or resuming the
@@ -411,7 +401,7 @@ fn pre_tool(input: &HookInput, config: &Config, common: &Common) -> Result<(), S
     }
     let clock = SystemClock;
     let watches = watch_store(common);
-    let owner = reader(None, &input.session_id, &watches.read());
+    let owner = reader(&input.session_id, &watches.read());
     watches
         .update(clock.now(), |file| {
             file.running(&owner, &receipts, &input.tool_use_id, clock.now())
@@ -539,7 +529,7 @@ fn post_tool(input: &HookInput, config: &Config, common: &Common) -> Result<(), 
     // The session that will actually be pushed to, falling back to the one
     // the payload names — never `cli`, since a watch made by a session
     // belongs to it even if nothing is attached yet.
-    let owner = reader(None, &input.session_id, &watches.read());
+    let owner = reader(&input.session_id, &watches.read());
     let deadline = (clock.now() + inkling::adapters::watches_json::WATCH_TTL).trunc_subsecs(0);
     let updated = watches.update(clock.now(), |file| {
         let mut fresh = Vec::new();
@@ -742,7 +732,6 @@ mod tests {
         // children running, four more on every prompt.
         let interval = std::time::Duration::from_secs(15);
         let now = chrono::Utc::now();
-        let floor = chrono::TimeDelta::seconds(60);
         let mut watches = Watches::default();
         watches.watch(&pr(3), "s-1", now + chrono::TimeDelta::hours(1), now);
 
@@ -761,8 +750,7 @@ mod tests {
                 last_error: None,
             }),
         };
-        let refreshes =
-            |status| super::refreshes_at_prompt(&status, interval, &watches, now, floor);
+        let refreshes = |status| super::refreshes_at_prompt(&status, interval, &watches, now);
         assert!(!refreshes(server(true, interval)));
         // Regression: a server winding down holds the lock but no
         // longer ticks, and the prompt went quiet with it.
@@ -1014,7 +1002,7 @@ mod tests {
         ])
         .unwrap();
         let store = super::watch_store(&cli.common);
-        let owner = super::reader(None, "s", &store.read());
+        let owner = super::reader("s", &store.read());
         let now = Utc::now();
         store
             .update(now, |watches| {

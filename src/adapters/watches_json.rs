@@ -597,10 +597,10 @@ impl Watches {
 
     /// Whether this reader exists at all.
     ///
-    /// `--subscriber` creates one that doesn't — "keep my place" starting now
-    /// is the right answer for a session nobody has met. A `--since` token is
-    /// the opposite claim: it names a place in a stream, and a stream that has
-    /// been collected is an error rather than a fresh start.
+    /// `events` creates one that doesn't: starting now is the right answer for
+    /// a session nobody has met. A `--since` token is the opposite claim: it
+    /// names a place in a stream, and a stream that has been collected is an
+    /// error rather than a fresh start.
     pub fn knows(&self, owner: &str) -> bool {
         self.subscribers.contains_key(owner)
     }
