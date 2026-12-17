@@ -119,10 +119,10 @@ enum Command {
         #[arg(long, short, default_value = "changed", value_parser = parse_until)]
         until: inkling::domain::wait::Until,
         /// Give up after this long, e.g. 90s, 30m, 2h.
-        #[arg(long, short, default_value = "30m", value_parser = humantime::parse_duration)]
+        #[arg(long, short, default_value = "30m", value_parser = inkling::config::parse_duration)]
         timeout: std::time::Duration,
         /// How often to look.
-        #[arg(long, default_value = "15s", value_parser = humantime::parse_duration)]
+        #[arg(long, default_value = "15s", value_parser = inkling::config::parse_duration)]
         interval: std::time::Duration,
         /// Emit the outcome as JSON.
         #[arg(long)]
@@ -146,7 +146,7 @@ enum Command {
         /// Stop watching after this long, e.g. 2h, 24h, 7d, 30d. A standing
         /// channel watch usually wants days.
         // Must equal watches_json::WATCH_TTL; a test holds them together.
-        #[arg(long, default_value = "72h", value_parser = humantime::parse_duration)]
+        #[arg(long, default_value = "72h", value_parser = inkling::config::parse_duration)]
         ttl: std::time::Duration,
         /// Emit the watch list as JSON.
         #[arg(long)]
@@ -183,7 +183,7 @@ enum Command {
         /// for one younger than this. A watch is due at 1/24 of how long it
         /// has been quiet, between 1m and 60m. Fresh readings cost nothing
         /// but a local file read.
-        #[arg(long, default_value = "60s", value_parser = humantime::parse_duration)]
+        #[arg(long, default_value = "60s", value_parser = inkling::config::parse_duration)]
         refresh: std::time::Duration,
         /// Emit the events as a JSON array.
         #[arg(long)]
@@ -1731,7 +1731,8 @@ fn parse_when_at(arg: &str, now: DateTime<chrono::Local>) -> Result<DateTime<Utc
         "yesterday" => return midnight(now.date_naive() - TimeDelta::days(1)),
         _ => {}
     }
-    if let Ok(back) = humantime::parse_duration(arg) {
+    if humantime::parse_duration(arg).is_ok() {
+        let back = inkling::config::parse_duration(arg)?;
         let back = TimeDelta::from_std(back).map_err(|e| e.to_string())?;
         return Ok(now.with_timezone(&Utc) - back);
     }
@@ -3546,6 +3547,29 @@ mod tests {
         assert!(today <= now.with_timezone(&Utc));
         assert!(parse_when_at("2026-12-01", now).is_ok());
         assert!(parse_when_at("last tuesday", now).is_err());
+        let error = parse_when_at("300000years", now).unwrap_err();
+        assert!(error.contains("too long"), "{error}");
+    }
+
+    #[test]
+    fn a_duration_no_date_can_hold_is_a_usage_error() {
+        for args in [
+            ["watch", "AI-1", "--ttl"],
+            ["wait", "42", "--timeout"],
+            ["wait", "42", "--interval"],
+            ["events", "--json", "--refresh"],
+        ] {
+            let parsed = |duration: &str| {
+                let args = ["inkling"].iter().chain(&args).chain([&duration]);
+                <super::Cli as clap::Parser>::try_parse_from(args)
+            };
+            assert!(parsed("30d").is_ok(), "{args:?}");
+            for long in ["300000years", "300000000years"] {
+                let error = parsed(long).err().expect("refused");
+                assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation);
+                assert!(error.to_string().contains("too long"), "{error}");
+            }
+        }
     }
 
     #[test]

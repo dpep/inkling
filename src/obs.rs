@@ -118,7 +118,7 @@ pub fn init(options: &Options) -> Logging {
 pub fn prune(directory: &Path, keep_days: usize) -> std::io::Result<usize> {
     let cutoff = std::time::SystemTime::now()
         .checked_sub(std::time::Duration::from_secs(
-            60 * 60 * 24 * keep_days as u64,
+            (keep_days as u64).saturating_mul(60 * 60 * 24),
         ))
         .unwrap_or(std::time::UNIX_EPOCH);
 
@@ -384,6 +384,7 @@ mod tests {
         write_aged(&dir.0, "notes.txt", 90);
 
         assert_eq!(prune(&dir.0, 14).unwrap(), 0);
+        assert_eq!(prune(&dir.0, usize::MAX).unwrap(), 0);
         assert!(dir.0.join("something-else.log").exists());
         assert!(dir.0.join("notes.txt").exists());
     }
