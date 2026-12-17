@@ -17,8 +17,8 @@ use crate::adapters::session_socket::SessionAddress;
 use crate::domain::detect::{Named, Pushed};
 use crate::domain::model::{Reference, Source};
 use crate::domain::watch::{
-    Acted, Axis, Event, Head, Reacted, Receipt, Receipts, Sighting, Span, Standing, reading,
-    replied,
+    Acted, Axis, Event, Head, Reacted, Receipt, Receipts, Sighting, Span, Standing, Transition,
+    reading, replied,
 };
 use crate::ports::StoreError;
 use chrono::{DateTime, TimeDelta, Utc};
@@ -791,20 +791,10 @@ impl Watches {
                     .cloned()
                     .collect();
                 fresh.push(Event {
-                    seq: self.last_seq,
-                    at: observed_at,
-                    reference: reference.clone(),
-                    axis: moved.axis,
-                    from: moved.from,
-                    to: moved.to,
                     title: sighting.title.clone(),
-                    detail: moved.detail,
-                    job: moved.job,
                     receipt_for,
-                    partial: moved.partial,
-                    lines: moved.lines,
-                    after: moved.after,
                     audience: audience.clone(),
+                    ..Event::new(self.last_seq, observed_at, reference.clone(), moved)
                 });
             }
             for mine in watch.receipts.values_mut() {
@@ -851,21 +841,11 @@ impl Watches {
             };
             self.last_seq += 1;
             tracing::info!(reference = %reference, seq = self.last_seq, "watch gone");
+            let ended = Transition::new(Axis::of(&watch.reference), "watched", "gone");
             fresh.push(Event {
-                seq: self.last_seq,
-                at: observed_at,
-                axis: Axis::of(&watch.reference),
-                reference: watch.reference,
-                from: "watched".into(),
-                to: "gone".into(),
                 title: watch.seen.map(|seen| seen.title).unwrap_or_default(),
-                detail: None,
-                job: None,
-                receipt_for: BTreeSet::new(),
-                partial: false,
-                lines: 0,
-                after: None,
                 audience: watch.owners,
+                ..Event::new(self.last_seq, observed_at, watch.reference, ended)
             });
         }
         self.events.extend(fresh.iter().cloned());
@@ -1449,32 +1429,24 @@ mod tests {
     }
 
     fn seen_pull(state: State, checks: Option<CheckState>) -> Sighting {
-        Sighting {
-            discussion: None,
-            standing: Standing::GitHub {
+        Sighting::new(
+            Standing::GitHub {
                 state,
                 checks,
                 comments: None,
             },
-            title: "Add inkling wait".into(),
-            failing: None,
-            head: None,
-            by: Default::default(),
-        }
+            "Add inkling wait",
+        )
     }
 
     fn seen_issue(status: &str, category: Category) -> Sighting {
-        Sighting {
-            discussion: None,
-            standing: Standing::JiraIssue {
+        Sighting::new(
+            Standing::JiraIssue {
                 status: status.into(),
                 category,
             },
-            title: "Try the watch feature".into(),
-            failing: None,
-            head: None,
-            by: Default::default(),
-        }
+            "Try the watch feature",
+        )
     }
 
     /// A store with one watch, asked for by `owners`, baselined at `state`.
@@ -1757,17 +1729,13 @@ mod tests {
     }
 
     fn seen_message() -> Sighting {
-        Sighting {
-            discussion: None,
-            standing: Standing::Message {
+        Sighting::new(
+            Standing::Message {
                 reactions: Default::default(),
                 replies: Default::default(),
             },
-            title: String::new(),
-            failing: None,
-            head: None,
-            by: Default::default(),
-        }
+            "",
+        )
     }
 
     #[test]

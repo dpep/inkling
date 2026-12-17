@@ -3651,21 +3651,12 @@ mod tests {
         to: &str,
         detail: &str,
     ) -> inkling::domain::watch::Event {
-        inkling::domain::watch::Event {
-            seq: 1,
-            at: "2026-11-17T12:00:00Z".parse().unwrap(),
-            reference,
-            axis,
-            from: from.into(),
-            to: to.into(),
+        use inkling::domain::watch::{Event, Transition};
+        let at = "2026-11-17T12:00:00Z".parse().unwrap();
+        Event {
             title: "Fix the thing".into(),
             detail: Some(detail.to_string()).filter(|d| !d.is_empty()),
-            job: None,
-            receipt_for: Default::default(),
-            partial: false,
-            lines: 0,
-            after: None,
-            audience: Default::default(),
+            ..Event::new(1, at, reference, Transition::new(axis, from, to))
         }
     }
 
@@ -3960,18 +3951,14 @@ mod tests {
     fn merged(number: u64) -> (inkling::domain::model::Reference, Sighting) {
         (
             pr(number),
-            Sighting {
-                discussion: None,
-                standing: Standing::GitHub {
+            Sighting::new(
+                Standing::GitHub {
                     state: inkling::domain::model::State::Merged,
                     checks: None,
                     comments: None,
                 },
-                title: "Add the serve lifecycle".into(),
-                failing: None,
-                head: None,
-                by: Default::default(),
-            },
+                "Add the serve lifecycle",
+            ),
         )
     }
 
@@ -4052,25 +4039,21 @@ mod tests {
     #[test]
     fn news_pulled_at_a_prompt_reads_as_one_push() {
         use inkling::domain::watch::{Axis, Event};
+        let message = inkling::domain::model::Reference::SlackMessage {
+            channel: "C1".into(),
+            ts: "1.000001".into(),
+            thread: None,
+        };
         let reaction = |seq: u64, emoji: &str| Event {
             seq,
-            at: chrono::Utc::now(),
-            reference: inkling::domain::model::Reference::SlackMessage {
-                channel: "C1".into(),
-                ts: "1.000001".into(),
-                thread: None,
-            },
-            axis: Axis::Reactions,
-            from: "0".into(),
-            to: "1".into(),
             title: String::new(),
-            detail: Some(format!(":{emoji}:")),
-            job: None,
-            receipt_for: Default::default(),
-            partial: false,
-            lines: 0,
-            after: None,
-            audience: Default::default(),
+            ..event(
+                message.clone(),
+                Axis::Reactions,
+                "0",
+                "1",
+                &format!(":{emoji}:"),
+            )
         };
         assert_eq!(news(&[], "s"), None, "nothing owed prints nothing");
         let said = news(&[reaction(1, "dart"), reaction(2, "+1")], "s").unwrap();

@@ -377,17 +377,13 @@ impl Poller<'_> {
                         match status {
                             Ok(status) => seen.push((
                                 reference,
-                                Sighting {
-                                    standing: Standing::JiraIssue {
+                                Sighting::new(
+                                    Standing::JiraIssue {
                                         status: status.name,
                                         category: status.category,
                                     },
-                                    title: status.summary,
-                                    failing: None,
-                                    head: None,
-                                    by: Default::default(),
-                                    discussion: None,
-                                },
+                                    status.summary,
+                                ),
                             )),
                             Err(error) => {
                                 unreadable(failures, gone, &reference, error);
@@ -410,18 +406,17 @@ impl Poller<'_> {
                             Ok(status) => seen.push((
                                 reference,
                                 Sighting {
-                                    standing: Standing::Message {
-                                        reactions: status.reactions,
-                                        replies: status.replies,
-                                    },
-                                    title: String::new(),
-                                    failing: None,
-                                    head: None,
                                     by: Actors {
                                         names: status.names,
                                         ..Actors::default()
                                     },
-                                    discussion: None,
+                                    ..Sighting::new(
+                                        Standing::Message {
+                                            reactions: status.reactions,
+                                            replies: status.replies,
+                                        },
+                                        "",
+                                    )
                                 },
                             )),
                             Err(error) => {
@@ -490,24 +485,23 @@ impl Poller<'_> {
                     seen.push((
                         reference.clone(),
                         Sighting {
-                            discussion: None,
-                            standing: Standing::Channel {
-                                count: 0,
-                                newest,
-                                arrived: if baseline {
-                                    Default::default()
-                                } else {
-                                    status.arrived
-                                },
-                                more: status.more && !baseline,
-                            },
-                            title: String::new(),
-                            failing: None,
-                            head: None,
                             by: Actors {
                                 names: status.names,
                                 ..Actors::default()
                             },
+                            ..Sighting::new(
+                                Standing::Channel {
+                                    count: 0,
+                                    newest,
+                                    arrived: if baseline {
+                                        Default::default()
+                                    } else {
+                                        status.arrived
+                                    },
+                                    more: status.more && !baseline,
+                                },
+                                "",
+                            )
                         },
                     ));
                 }

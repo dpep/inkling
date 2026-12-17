@@ -1221,7 +1221,7 @@ fn flat_edge(text: &str, flat: &dyn Fn(&str) -> String) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::watch::{Actors, Discussion, Remark};
+    use crate::domain::watch::{Discussion, Remark, Transition};
     use crate::testing::TempDir;
 
     fn scratch() -> (TempDir, Recall) {
@@ -1235,18 +1235,14 @@ mod tests {
     }
 
     fn sighting(title: &str, state: State) -> Sighting {
-        Sighting {
-            standing: Standing::GitHub {
+        Sighting::new(
+            Standing::GitHub {
                 state,
                 checks: None,
                 comments: None,
             },
-            title: title.into(),
-            head: None,
-            failing: None,
-            by: Actors::default(),
-            discussion: None,
-        }
+            title,
+        )
     }
 
     fn ago(hours: i64) -> DateTime<Utc> {
@@ -1709,20 +1705,13 @@ mod tests {
 
     fn event(reference: Reference, detail: &str) -> Event {
         Event {
-            seq: 1,
-            at: Utc::now(),
-            reference,
-            axis: Axis::State,
-            from: "open".into(),
-            to: "merged".into(),
-            title: String::new(),
             detail: Some(detail.into()),
-            job: None,
-            receipt_for: Default::default(),
-            partial: false,
-            lines: 0,
-            after: None,
-            audience: Default::default(),
+            ..Event::new(
+                1,
+                Utc::now(),
+                reference,
+                Transition::new(Axis::State, "open", "merged"),
+            )
         }
     }
 

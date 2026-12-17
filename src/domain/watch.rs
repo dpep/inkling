@@ -298,6 +298,19 @@ pub struct Sighting {
     pub discussion: Option<Discussion>,
 }
 
+impl Sighting {
+    pub fn new(standing: Standing, title: impl Into<String>) -> Self {
+        Self {
+            standing,
+            title: title.into(),
+            head: None,
+            failing: None,
+            by: Actors::default(),
+            discussion: None,
+        }
+    }
+}
+
 /// Who moved a pull request, as `@login`, or `login (bot)` for an app: a
 /// review bot satisfying the requirement, or automation sending a pull
 /// request back to draft, is different news from a person. For a Slack
@@ -429,6 +442,22 @@ pub struct Transition {
     /// The Slack ts the news came after: a channel read from it shows what
     /// arrived.
     pub after: Option<String>,
+}
+
+impl Transition {
+    pub fn new(axis: Axis, from: impl Into<String>, to: impl Into<String>) -> Self {
+        Self {
+            axis,
+            from: from.into(),
+            to: to.into(),
+            detail: None,
+            job: None,
+            made: Made::Others,
+            partial: false,
+            lines: 0,
+            after: None,
+        }
+    }
 }
 
 /// Who made a transition, as far as one reading can say.
@@ -599,6 +628,39 @@ pub struct Event {
     pub audience: BTreeSet<String>,
 }
 
+impl Event {
+    /// Untitled, and addressed to nobody.
+    pub fn new(seq: u64, at: DateTime<Utc>, reference: Reference, moved: Transition) -> Self {
+        let Transition {
+            axis,
+            from,
+            to,
+            detail,
+            job,
+            made: _,
+            partial,
+            lines,
+            after,
+        } = moved;
+        Self {
+            seq,
+            at,
+            reference,
+            axis,
+            from,
+            to,
+            title: String::new(),
+            detail,
+            job,
+            receipt_for: BTreeSet::new(),
+            partial,
+            lines,
+            after,
+            audience: BTreeSet::new(),
+        }
+    }
+}
+
 /// What one reading amounts to, given the reading before it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reading {
@@ -682,28 +744,15 @@ fn compared(before: &Standing, standing: &Standing, after: &Sighting) -> Vec<Tra
             let mut moved = Vec::new();
             if was != now {
                 moved.push(Transition {
-                    axis: Axis::State,
-                    from: was.as_str().into(),
-                    to: now.as_str().into(),
                     detail: after.by.of(*was, *now),
-                    job: None,
-                    made: Made::Others,
-                    partial: false,
-                    lines: 0,
-                    after: None,
+                    ..Transition::new(Axis::State, was.as_str(), now.as_str())
                 });
             }
             if had != has {
                 moved.push(Transition {
-                    axis: Axis::Checks,
-                    from: checks_label(*had).into(),
-                    to: checks_label(*has).into(),
                     detail: after.failing.as_ref().map(|f| f.name.clone()),
                     job: after.failing.as_ref().and_then(|f| f.job),
-                    made: Made::Others,
-                    partial: false,
-                    lines: 0,
-                    after: None,
+                    ..Transition::new(Axis::Checks, checks_label(*had), checks_label(*has))
                 });
             }
             moved
@@ -711,17 +760,7 @@ fn compared(before: &Standing, standing: &Standing, after: &Sighting) -> Vec<Tra
         (Standing::JiraIssue { status: was, .. }, Standing::JiraIssue { status: now, .. })
             if was != now =>
         {
-            vec![Transition {
-                axis: Axis::Status,
-                from: was.clone(),
-                to: now.clone(),
-                detail: None,
-                job: None,
-                made: Made::Others,
-                partial: false,
-                lines: 0,
-                after: None,
-            }]
+            vec![Transition::new(Axis::Status, was, now)]
         }
         (
             Standing::Message {
@@ -808,15 +847,15 @@ fn commented(
         _ => Made::Others,
     };
     let moved = Transition {
-        axis: Axis::Comments,
-        from: (had.count + unsaid).to_string(),
-        to: mark.count.to_string(),
         detail: Some(names.join(", ")),
-        job: None,
         made,
         partial,
         lines,
-        after: None,
+        ..Transition::new(
+            Axis::Comments,
+            (had.count + unsaid).to_string(),
+            mark.count.to_string(),
+        )
     };
     (Some(mark), Some(moved))
 }
@@ -836,15 +875,13 @@ pub fn replied(
     let authors: BTreeSet<&String> = new.iter().filter_map(|ts| are.get(ts)).collect();
     let names: Vec<String> = authors.iter().map(|id| by.named(id)).collect();
     Some(Transition {
-        axis: Axis::Replies,
-        from: are.len().saturating_sub(new.len()).to_string(),
-        to: are.len().to_string(),
         detail: (!names.is_empty()).then(|| names.join(", ")),
-        job: None,
         made: posted(new),
-        partial: false,
-        lines: 0,
-        after: None,
+        ..Transition::new(
+            Axis::Replies,
+            are.len().saturating_sub(new.len()).to_string(),
+            are.len().to_string(),
+        )
     })
 }
 
@@ -874,11 +911,7 @@ fn conversation(
         );
         if was != now {
             moved.push(Transition {
-                axis: Axis::Reactions,
-                from: was.to_string(),
-                to: now.to_string(),
                 detail: Some(format!(":{name}:")),
-                job: None,
                 made: match now > was {
                     true => Made::Reacted {
                         emoji: name.clone(),
@@ -886,9 +919,7 @@ fn conversation(
                     },
                     false => Made::Others,
                 },
-                partial: false,
-                lines: 0,
-                after: None,
+                ..Transition::new(Axis::Reactions, was.to_string(), now.to_string())
             });
         }
     }
@@ -929,15 +960,11 @@ fn arrivals(
     }
     let names: Vec<String> = authors.iter().map(|id| by.named(id)).collect();
     let moved = Transition {
-        axis: Axis::Messages,
-        from: had.to_string(),
-        to: total.to_string(),
         detail: Some(names.join(", ")),
-        job: None,
         made: posted(new.into_iter().map(|(ts, _)| ts)),
         partial: more,
-        lines: 0,
         after: was.map(String::from),
+        ..Transition::new(Axis::Messages, had.to_string(), total.to_string())
     };
     (total, Some(moved))
 }
@@ -1115,32 +1142,24 @@ mod tests {
     }
 
     fn pull(state: State, checks: Option<CheckState>) -> Sighting {
-        Sighting {
-            discussion: None,
-            standing: Standing::GitHub {
+        Sighting::new(
+            Standing::GitHub {
                 state,
                 checks,
                 comments: None,
             },
-            title: "Add inkling wait".into(),
-            failing: None,
-            head: None,
-            by: Default::default(),
-        }
+            "Add inkling wait",
+        )
     }
 
     fn issue(status: &str, category: Category) -> Sighting {
-        Sighting {
-            discussion: None,
-            standing: Standing::JiraIssue {
+        Sighting::new(
+            Standing::JiraIssue {
                 status: status.into(),
                 category,
             },
-            title: "Try the watch feature".into(),
-            failing: None,
-            head: None,
-            by: Default::default(),
-        }
+            "Try the watch feature",
+        )
     }
 
     /// What moved, where the standing that came back with it isn't the point.
@@ -1461,11 +1480,6 @@ mod tests {
 
     fn seen_message(standing: Standing) -> Sighting {
         Sighting {
-            discussion: None,
-            standing,
-            title: String::new(),
-            failing: None,
-            head: None,
             by: Actors {
                 names: [("U1", "alice"), ("U2", "bob"), ("U9", "dpepper")]
                     .iter()
@@ -1473,6 +1487,7 @@ mod tests {
                     .collect(),
                 ..Actors::default()
             },
+            ..Sighting::new(standing, "")
         }
     }
 
@@ -1890,21 +1905,13 @@ mod tests {
 
     fn log(seqs: &[u64]) -> Vec<Event> {
         seqs.iter()
-            .map(|seq| Event {
-                seq: *seq,
-                at: "2026-09-20T12:00:00Z".parse().unwrap(),
-                reference: Reference::JiraIssue { key: "AI-1".into() },
-                axis: Axis::Status,
-                from: "To Do".into(),
-                to: "Done".into(),
-                title: String::new(),
-                detail: None,
-                job: None,
-                receipt_for: BTreeSet::new(),
-                partial: false,
-                lines: 0,
-                after: None,
-                audience: BTreeSet::new(),
+            .map(|seq| {
+                Event::new(
+                    *seq,
+                    "2026-09-20T12:00:00Z".parse().unwrap(),
+                    Reference::JiraIssue { key: "AI-1".into() },
+                    Transition::new(Axis::Status, "To Do", "Done"),
+                )
             })
             .collect()
     }

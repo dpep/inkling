@@ -645,7 +645,7 @@ mod tests {
     use super::*;
     use crate::adapters::watches_json::{PUSH_BUDGET, PUSH_WINDOW, RETENTION};
 
-    use crate::domain::watch::{Actors, FailedCheck, Receipt, Sighting, Standing};
+    use crate::domain::watch::{Actors, FailedCheck, Receipt, Sighting, Standing, Transition};
     use crate::secret::Secret;
     use crate::testing::FixedClock;
     use std::cell::RefCell;
@@ -728,18 +728,14 @@ mod tests {
     }
 
     fn sighting(state: State, checks: Option<CheckState>) -> Sighting {
-        Sighting {
-            discussion: None,
-            standing: Standing::GitHub {
+        Sighting::new(
+            Standing::GitHub {
                 state,
                 checks,
                 comments: None,
             },
-            title: "Add the session socket sink".into(),
-            failing: None,
-            head: None,
-            by: Default::default(),
-        }
+            "Add the session socket sink",
+        )
     }
 
     fn address(path: &str) -> SessionAddress {
@@ -908,20 +904,8 @@ mod tests {
 
     fn event(axis: Axis, from: &str, to: &str, detail: &str) -> Event {
         Event {
-            seq: 1,
-            at: now(),
-            reference: slack(),
-            axis,
-            from: from.into(),
-            to: to.into(),
-            title: String::new(),
             detail: Some(detail.into()).filter(|d: &String| !d.is_empty()),
-            job: None,
-            receipt_for: Default::default(),
-            partial: false,
-            lines: 0,
-            after: None,
-            audience: Default::default(),
+            ..Event::new(1, now(), slack(), Transition::new(axis, from, to))
         }
     }
 
@@ -1919,16 +1903,14 @@ mod tests {
         let mut watches = Watches::default();
         let key = Reference::JiraIssue { key: "AI-1".into() };
         watches.watch(&key, "s", forever(), now());
-        let issue = |status: &str| Sighting {
-            standing: Standing::JiraIssue {
-                status: status.into(),
-                category: crate::domain::watch::Category::Indeterminate,
-            },
-            title: "Try the watch feature".into(),
-            failing: None,
-            head: None,
-            by: Default::default(),
-            discussion: None,
+        let issue = |status: &str| {
+            Sighting::new(
+                Standing::JiraIssue {
+                    status: status.into(),
+                    category: crate::domain::watch::Category::Indeterminate,
+                },
+                "Try the watch feature",
+            )
         };
         watches.record(&[(key.clone(), issue("To Do"))], now());
         watches.record(&[(key, issue("In Review"))], now());
