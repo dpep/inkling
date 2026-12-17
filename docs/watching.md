@@ -617,7 +617,7 @@ transition *into* pending is never pushed. It stays in the feed, where a
 prompt that happens while CI runs picks it up as context; if none does, the
 verdict that follows is pushed and the cursor passes over the start. A push
 to a PR therefore costs one message, the result. This is one rule in
-`push::worth_a_turn`, not a setting, and the feed itself is still complete.
+`push::reach`, not a setting, and the feed itself is still complete.
 
 The same rule covers a draft marked ready: `state draft → open` is a start
 too — review is what follows, and nothing about it is actionable. Leaving
@@ -1564,7 +1564,7 @@ per reference. `log` is append-only, with four kinds of row:
 How rows get there:
 
 - **Capture is a separate pass.** `domain::said` parses the words and
-  `main::captured` builds the rows. Neither feeds back into `detect`, so a link
+  `hook::captured` builds the rows. Neither feeds back into `detect`, so a link
   in a description still never starts a watch. A body is read from inline
   quotes and from the one heredoc form agents write bodies with,
   `--body "$(cat <<'EOF' … EOF)"`. A variable, `--body-file` or any other

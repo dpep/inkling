@@ -136,9 +136,8 @@ pub fn said(command: &str, touched: &[(Reference, Why)], hosts: &[String]) -> Ve
     found
 }
 
-/// What the command wrote on: for `gh pr create` the pull request it made,
-/// for the rest a URL or Jira key among its plain arguments — never inside
-/// the words.
+/// What the command wrote on: a URL or Jira key among its plain arguments,
+/// never inside the words.
 fn named(write: &Write, words: &[Word], hosts: &[String]) -> Option<Reference> {
     let carries: Vec<&str> = write.title.iter().chain(write.body).copied().collect();
     let mut plain = Vec::new();

@@ -355,14 +355,26 @@ fn ripe(event: &Event, watches: &Watches) -> Ripe {
     }
 }
 
-/// Whether a transition is worth starting a turn over.
+/// How far a transition is taken to one of its readers, least first. Each
+/// rung includes those below it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Reach {
+    /// Only `events` lists it.
+    Feed,
+    /// A prompt shows it too.
+    Prompt,
+    /// Worth starting a turn over.
+    Push,
+}
+
+/// How far to take `event` to `reader`.
 ///
-/// A push costs the session a turn; a pull costs nothing. A start — a suite
-/// beginning, a draft marked ready — leaves nothing to do, so it waits in the
-/// feed for the next prompt, and the verdict that follows passes over it. One
-/// rule rather than a setting — see docs/watching.md for what would change
-/// that, and for why a receipt, not a login, says who caused a transition.
-fn worth_a_turn(event: &Event, reader: &str) -> bool {
+/// A push costs the session a turn; a prompt costs nothing. A start — a suite
+/// beginning, a draft marked ready — leaves nothing to do, so it waits for the
+/// next prompt, and the verdict that follows passes over it. One rule rather
+/// than a setting — see docs/watching.md for what would change that, and for
+/// why a receipt, not a login, says who caused a transition.
+pub fn reach(event: &Event, reader: &str) -> Reach {
     let idle = match event.axis {
         Axis::Checks => event.to == CheckState::Pending.as_str(),
         Axis::State => event.from == State::Draft.as_str() && event.to == State::Open.as_str(),
@@ -373,9 +385,13 @@ fn worth_a_turn(event: &Event, reader: &str) -> bool {
             growth(event).is_none()
         }
     };
-    // What the reader did itself — a reply it posted, a merge it ran, a
-    // comment only its account wrote — is a receipt.
-    !idle && !event.receipt_for.contains(reader)
+    match event.receipt_for.contains(reader) {
+        // Known only by its account, a comment may be the person's.
+        true if event.axis == Axis::Comments => Reach::Prompt,
+        true => Reach::Feed,
+        false if idle => Reach::Prompt,
+        false => Reach::Push,
+    }
 }
 
 /// Where a session's inbox is reached. A seam rather than an abstraction: it
@@ -458,7 +474,7 @@ pub fn round(sessions: &dyn Sessions, watches: &Watches, clock: &dyn Clock) -> V
             // running on this machine.
             let mut owed: Vec<&Event> = Vec::new();
             for event in addressed(&watches.events, cursor, subscriber) {
-                if !worth_a_turn(event, subscriber) {
+                if reach(event, subscriber) < Reach::Push {
                     continue;
                 }
                 match ripe(event, watches) {
@@ -775,6 +791,27 @@ mod tests {
             outcome.apply(watches, now());
         }
         outcomes
+    }
+
+    #[test]
+    fn how_far_each_kind_of_news_goes() {
+        use Reach::{Feed, Prompt, Push};
+        for (axis, from, to, others, own) in [
+            (Axis::State, "open", "merged", Push, Feed),
+            (Axis::State, "draft", "open", Prompt, Feed),
+            (Axis::Checks, "pending", "failure", Push, Feed),
+            (Axis::Checks, "success", "pending", Prompt, Feed),
+            (Axis::Status, "To Do", "Done", Push, Feed),
+            (Axis::Replies, "0", "1", Push, Feed),
+            (Axis::Reactions, "1", "0", Prompt, Feed),
+            (Axis::Messages, "0", "2", Push, Feed),
+            (Axis::Comments, "0", "1", Push, Prompt),
+        ] {
+            let mut event = Event::new(1, now(), pr(3), Transition::new(axis, from, to));
+            assert_eq!(reach(&event, "s"), others, "{axis} {from} → {to}");
+            event.receipt_for.insert("s".into());
+            assert_eq!(reach(&event, "s"), own, "own {axis} {from} → {to}");
+        }
     }
 
     #[test]

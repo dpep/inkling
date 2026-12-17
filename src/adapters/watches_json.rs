@@ -1929,7 +1929,7 @@ mod tests {
 
     #[test]
     fn a_caller_may_ask_for_readings_no_fresher_than_it_needs() {
-        // `events --refresh 5m`: the schedule says a minute, the caller says
+        // A floor of 5m: the schedule says a minute, the caller says
         // it doesn't want to pay for anything younger than five.
         let mut watches = Watches::default();
         watches.watch(&pr(3), "s-1", forever(), now());

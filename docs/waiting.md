@@ -16,7 +16,7 @@ The two motivating uses, verbatim:
 
 ## What this is, conceptually
 
-A wait is about a *reference*, a pull request, and nothing else. No Slack — a
+A wait is about a GitHub *reference*, a pull request or an issue, and nothing else. No Slack — a
 wait never touches the claude → Slack bridge, which is the slow and flaky part
 (docs/deferred.md measured ~15s per call, 29 of 35 failures on first attempt).
 The pieces a wait reuses are the ones already pure and adapter-free:
