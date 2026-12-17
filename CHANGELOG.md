@@ -36,6 +36,13 @@ let a running `inkling wait` finish before waiting on an issue: an older one pol
 - **Every `gh pr …` and `acli jira workitem` on a line is watched**, not just the first of each, and
   recall keeps what each wrote.
 - **`inkling wait --until done` on several waits for all of them.** One closed was enough.
+- **`inkling wait` on several returns when any one of them moves**, whatever the others hold at. One
+  already closed made it give up at once with exit 3, and some moves went unnoticed.
+- **A pull request link in another command's output isn't watched.** `git log -1 && git push`, or a
+  build after `gh pr edit`, could watch whatever a commit message or changelog cited. A link now
+  counts alone on its line, except after `gh pr create`, whose link can be echoed in a sentence.
+- **Recall no longer files one issue's or pull request's words under another** when one of several
+  `create`s on a line fails. It keeps none of them, since the output doesn't say which failed.
 - **`[serve]` durations of zero are refused.** `interval = "0s"` spun a core, and `max_lifetime =
   "0s"` started one server after another.
 - **`inkling status` counts the last day's events** where it says "in the last day". It counted all
@@ -43,7 +50,7 @@ let a running `inkling wait` finish before waiting on an issue: an older one pol
 - **A duration too long for a date is refused** instead of crashing: `watch --ttl`, `wait --timeout`,
   `recall --since` and the config's durations take at most 100 years.
 - **A crash while reading one source no longer leaves a server that looks healthy and never reads it
-  again.** It is logged as an error, and the source is read again next time.
+  again.** It is logged with where it happened, and the source is read again next time.
 - **Upgrading one of two installs no longer leaves an idle session with no server.** A newer build at
   another path upgraded the store, and the old server stood down with nothing to take its place.
 - **`inkling watch slack:C…/<ts>` on a reply already watched reads it when one is due**, as watching

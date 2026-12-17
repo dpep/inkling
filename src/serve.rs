@@ -451,8 +451,8 @@ impl Beside<'_> {
         while !self.stopping() {
             // What it leaves half done is its own: the store is written whole
             // or not at all.
-            if let Err(payload) = std::panic::catch_unwind(AssertUnwindSafe(&round)) {
-                tracing::error!(panicked = message(&*payload), "a read panicked");
+            if std::panic::catch_unwind(AssertUnwindSafe(&round)).is_err() {
+                tracing::error!("a read panicked; its source is read again next round");
             }
             self.nap(interval);
         }
@@ -719,15 +719,6 @@ fn atomically(path: &Path, record: &Record) -> std::io::Result<()> {
     let temp = path.with_extension("tmp");
     std::fs::write(&temp, serde_json::to_string_pretty(record)?)?;
     std::fs::rename(&temp, path)
-}
-
-/// What a panic said, for the log: a server has no stderr.
-fn message(payload: &(dyn std::any::Any + Send)) -> &str {
-    payload
-        .downcast_ref::<String>()
-        .map(String::as_str)
-        .or_else(|| payload.downcast_ref::<&str>().copied())
-        .unwrap_or("no message")
 }
 
 /// What identifies one build of the binary at `path`: a rename over it changes

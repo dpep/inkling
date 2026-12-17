@@ -593,16 +593,18 @@ fn pull_label(why: Why, words: &[Word]) -> Option<Why> {
     kinds.next().is_none().then_some(*why)
 }
 
-/// The links in a command's output that its verb may have printed: pull
-/// requests, or issues for a verb about those. Compilers and package managers
-/// print issue links in their own prose, and `gh` prints one alone on its line.
+/// The links in a command's output that its verb may have printed, the line
+/// being shared with compilers, changelogs and commit messages that cite
+/// others: `gh` prints one alone on its line, as a remote does behind git's
+/// `remote:`. A new pull request's counts anywhere, as in `echo "PR: $url"`.
 fn printed(output: &str, why: Why, hosts: &[String]) -> Vec<Reference> {
-    if !why.on_issue() {
-        return links(output, &["pull"], hosts);
-    }
-    let alone = |line: &&str| !line.is_empty() && !line.contains(char::is_whitespace);
-    let lines: Vec<&str> = output.lines().map(str::trim).filter(alone).collect();
-    links(&lines.join("\n"), &["issues"], hosts)
+    let kind = if why.on_issue() { "issues" } else { "pull" };
+    let own: Vec<&str> = output
+        .lines()
+        .map(|line| line.strip_prefix("remote:").unwrap_or(line).trim())
+        .filter(|line| why == Why::Create || !line.contains(char::is_whitespace))
+        .collect();
+    links(&own.join("\n"), &[kind], hosts)
 }
 
 /// `printed`, less everything the command named itself.
@@ -1566,6 +1568,28 @@ mod touched_tests {
             names("gh pr merge 3 -R o/r && gh issue view 9 -R o/r", pr),
             ["github.com/o/r#9", "github.com/o/r#3"],
             "an issue's text is prose"
+        );
+    }
+
+    #[test]
+    fn no_verb_takes_a_link_another_tool_printed_in_prose() {
+        let prose = "warning: see https://github.com/x/y/issues/8 for why\n\
+                     Merge of https://github.com/x/y/pull/9 into main\n";
+        for (verb, why) in GITHUB_COMMANDS {
+            // What made one may be echoed in a sentence: `echo "PR: $url"`.
+            if why == Why::Create {
+                continue;
+            }
+            let found = names(&format!("{verb} 3 -R o/r --approve && cargo test"), prose);
+            assert!(
+                !found.iter().any(|r| r.contains("x/y")),
+                "{verb}: {found:?}"
+            );
+        }
+        assert!(names("git log -1 && git push", prose).is_empty());
+        assert_eq!(
+            names("git push", "remote:   https://github.com/o/r/pull/9\n"),
+            ["github.com/o/r#9"]
         );
     }
 

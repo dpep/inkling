@@ -104,7 +104,7 @@ enum Command {
     Wait {
         /// Pull requests to wait on — a URL, `owner/repo#12`, or a shorter
         /// form matching something already watched. Several means all of them
-        /// must satisfy the condition.
+        /// must satisfy the condition, or any one of them move for `changed`.
         targets: Vec<String>,
         /// What to wait for. The default, `changed`, returns on the next
         /// move in any direction. `done` is either terminal state, merged or
@@ -695,6 +695,7 @@ fn run(cli: &Cli, counted: &mut Counted) -> Result<i32, String> {
             unreachable!()
         }
         Command::Serve { ring: false } => {
+            hook::log_panics();
             let watches = watch_store(&cli.common);
             let github = GitHubOnDemand(&config.github);
             let jira = inkling::adapters::jira_acli::JiraProvider::new();

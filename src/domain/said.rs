@@ -88,17 +88,24 @@ pub struct Said {
 /// makes no extra reads to fill a gap. So is a comment on a pull request
 /// named only by number — the hook never builds a reference from one.
 ///
-/// `created` is the pull request `gh pr create` made, as `detect::touched`
-/// found it. Nothing here reads what a command printed.
+/// `touched` is what `detect::touched` found, which is how what a command
+/// made is known. Nothing here reads what a command printed.
 pub fn said(command: &str, touched: &[(Reference, Why)], hosts: &[String]) -> Vec<Said> {
     let mut found = Vec::new();
     for write in &WRITES {
         // In the order they ran, as their links were printed.
-        let mut made = touched
+        let made: Vec<_> = touched
             .iter()
             .filter(|(_, why)| matches!(write.on, On::Created(create) if create == *why))
-            .map(|(reference, _)| reference);
-        for words in runs(command, write.verb) {
+            .map(|(reference, _)| reference)
+            .collect();
+        let ran: Vec<_> = runs(command, write.verb).collect();
+        // One that failed made nothing, and the links don't say which it was.
+        if matches!(write.on, On::Created(_)) && made.len() != ran.len() {
+            continue;
+        }
+        let mut made = made.into_iter();
+        for words in ran {
             let on = match write.on {
                 On::Created(_) => made.next().cloned(),
                 _ => named(write, &words, hosts),
@@ -240,6 +247,12 @@ mod tests {
         );
         assert_eq!(commented[0].reference, pr(12));
         assert_eq!(commented[0].text, "Still fails");
+    }
+
+    #[test]
+    fn words_are_not_kept_when_one_of_two_creates_failed() {
+        let command = "gh issue create -t Broken; gh issue create -t Slow";
+        assert!(said(command, &[(pr(13), Why::IssueCreate)], &hosts()).is_empty());
     }
 
     #[test]
