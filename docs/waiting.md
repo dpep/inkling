@@ -16,14 +16,13 @@ The two motivating uses, verbatim:
 
 ## What this is, conceptually
 
-Inkling's chain is `Reference → State → signal`. A wait is about a
-*reference*, a pull request, and nothing else. No Slack — a wait never touches
-the claude → Slack bridge, which is the slow and flaky part (docs/deferred.md
-measured ~15s per call, 29 of 35 failures on first attempt). The pieces a wait
-reuses are the ones already pure and adapter-free: `Reference`, `State` and
-its ordering (src/domain/model.rs), the batched `StatusProvider`
-(src/ports.rs, src/adapters/github.rs), and the reference parsing every
-command shares (src/main.rs).
+A wait is about a *reference*, a pull request, and nothing else. No Slack — a
+wait never touches the claude → Slack bridge, which is the slow and flaky part
+(docs/deferred.md measured ~15s per call, 29 of 35 failures on first attempt).
+The pieces a wait reuses are the ones already pure and adapter-free:
+`Reference`, `State` and its ordering (src/domain/model.rs), the batched
+`StatusProvider` (src/ports.rs, src/adapters/github.rs), and the reference
+parsing every command shares (src/main.rs).
 
 So the core abstraction, in a sentence: **a wait is a bounded observation loop
 over references, evaluating an ordered-threshold predicate against each

@@ -28,17 +28,6 @@ pub enum CheckState {
 }
 
 impl CheckState {
-    /// Whether the run has stopped moving.
-    ///
-    /// Unlike `State::is_terminal`, this is *not* permanent — a push or a
-    /// re-run takes a finished suite back to pending. That's survivable here
-    /// because a wait evaluates the observation in front of it and then ends.
-    /// It would not be survivable in `State`, where terminal means "stop
-    /// polling forever", which is why check state never goes there.
-    pub fn is_settled(self) -> bool {
-        matches!(self, CheckState::Failure | CheckState::Success)
-    }
-
     pub fn as_str(self) -> &'static str {
         match self {
             CheckState::Failure => "failure",
@@ -211,7 +200,7 @@ mod tests {
     use super::*;
 
     fn reference(number: u64) -> Reference {
-        Reference::GitHubPullRequest {
+        Reference::GitHub {
             host: "github.com".into(),
             owner: "dpep".into(),
             repo: "inkling".into(),
@@ -455,6 +444,5 @@ mod tests {
     fn check_states_rank_failure_lowest_so_the_worst_news_wins() {
         assert!(CheckState::Failure < CheckState::Pending);
         assert!(CheckState::Pending < CheckState::Success);
-        assert!(!CheckState::Pending.is_settled());
     }
 }

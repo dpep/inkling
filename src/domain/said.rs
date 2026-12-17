@@ -30,7 +30,7 @@ enum On {
     /// A pull request's URL, or its number and `--repo`.
     PullRequest,
     /// A Jira key.
-    Issue,
+    JiraIssue,
 }
 
 const WRITES: [Write; 4] = [
@@ -56,7 +56,7 @@ const WRITES: [Write; 4] = [
         verb: "acli jira workitem comment",
         title: &[],
         body: &["--body"],
-        on: On::Issue,
+        on: On::JiraIssue,
     },
 ];
 
@@ -142,7 +142,7 @@ fn named(
         }
         plain.push(word);
     }
-    if let On::Issue = write.on {
+    if let On::JiraIssue = write.on {
         return plain.iter().find_map(|word| detect::parse_jira(word));
     }
     detect::detect(&plain.join(" "), hosts)

@@ -13,7 +13,7 @@
 //! prose here, and only its own (docs/watching.md, "Recall"). `search` is a
 //! trigram full-text index over titles and that prose.
 
-use crate::domain::model::{Reference, State};
+use crate::domain::model::{Reference, Source, State};
 use crate::domain::watch::{Axis, Event, Sighting, Standing};
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -263,7 +263,7 @@ impl Recall {
                 }
                 if let Some(by) = &sighting.by.draft {
                     let what = match &sighting.standing {
-                        Standing::PullRequest {
+                        Standing::GitHub {
                             state: State::Draft,
                             ..
                         } => "drafted",
@@ -713,7 +713,7 @@ fn upsert(
             OR items.state IS NOT coalesce(?5, items.state)",
         params![
             key,
-            source(reference),
+            reference.source().as_str(),
             url(reference),
             title,
             state,
@@ -746,39 +746,36 @@ fn index(
 }
 
 /// Every upstream an item can come from, as `--source` names them.
-pub const SOURCES: &[&str] = &["github", "jira", "slack"];
-
-/// Which of `SOURCES` a reference belongs to.
-fn source(reference: &Reference) -> &'static str {
-    match reference {
-        Reference::GitHubPullRequest { .. } => SOURCES[0],
-        Reference::JiraIssue { .. } => SOURCES[1],
-        Reference::SlackMessage { .. } | Reference::SlackChannel { .. } => SOURCES[2],
-    }
-}
+pub const SOURCES: &[&str] = &[
+    Source::GitHub.as_str(),
+    Source::Jira.as_str(),
+    Source::Slack.as_str(),
+];
 
 /// Where to open it, when that can be said without asking anyone. Jira and
 /// Slack links need a site or workspace Inkling doesn't keep.
 fn url(reference: &Reference) -> Option<String> {
     match reference {
-        Reference::GitHubPullRequest {
+        Reference::GitHub {
             host,
             owner,
             repo,
             number,
         } => Some(format!("https://{host}/{owner}/{repo}/pull/{number}")),
-        _ => None,
+        Reference::JiraIssue { .. }
+        | Reference::SlackMessage { .. }
+        | Reference::SlackChannel { .. } => None,
     }
 }
 
 /// A standing in a few words.
 fn state(standing: &Standing) -> String {
     match standing {
-        Standing::PullRequest { state, checks, .. } => match checks {
+        Standing::GitHub { state, checks, .. } => match checks {
             Some(checks) => format!("{state}, checks {}", format!("{checks:?}").to_lowercase()),
             None => state.to_string(),
         },
-        Standing::Issue { status, .. } => status.clone(),
+        Standing::JiraIssue { status, .. } => status.clone(),
         Standing::Message { replies, .. } => match replies.len() {
             1 => "1 reply".into(),
             n => format!("{n} replies"),
@@ -1224,7 +1221,7 @@ fn flat_edge(text: &str, flat: &dyn Fn(&str) -> String) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::watch::{Actors, Discussion, Remark};
+    use crate::domain::watch::{Discussion, Remark, Transition};
     use crate::testing::TempDir;
 
     fn scratch() -> (TempDir, Recall) {
@@ -1238,18 +1235,14 @@ mod tests {
     }
 
     fn sighting(title: &str, state: State) -> Sighting {
-        Sighting {
-            standing: Standing::PullRequest {
+        Sighting::new(
+            Standing::GitHub {
                 state,
                 checks: None,
                 comments: None,
             },
-            title: title.into(),
-            head: None,
-            failing: None,
-            by: Actors::default(),
-            discussion: None,
-        }
+            title,
+        )
     }
 
     fn ago(hours: i64) -> DateTime<Utc> {
@@ -1712,20 +1705,13 @@ mod tests {
 
     fn event(reference: Reference, detail: &str) -> Event {
         Event {
-            seq: 1,
-            at: Utc::now(),
-            reference,
-            axis: Axis::State,
-            from: "open".into(),
-            to: "merged".into(),
-            title: String::new(),
             detail: Some(detail.into()),
-            job: None,
-            receipt_for: Default::default(),
-            partial: false,
-            lines: 0,
-            after: None,
-            audience: Default::default(),
+            ..Event::new(
+                1,
+                Utc::now(),
+                reference,
+                Transition::new(Axis::State, "open", "merged"),
+            )
         }
     }
 

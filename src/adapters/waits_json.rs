@@ -172,7 +172,6 @@ impl Waits {
                         title,
                     } => Ok(RefStatus {
                         state: *state,
-                        author: String::new(),
                         title: title.clone(),
                         checks: *checks,
                         // Not persisted: a wait reports that checks went red,
@@ -447,7 +446,7 @@ mod tests {
     use crate::testing::{FixedClock, ScriptedStatusProvider};
 
     fn reference(number: u64) -> Reference {
-        Reference::GitHubPullRequest {
+        Reference::GitHub {
             host: "github.com".into(),
             owner: "dpep".into(),
             repo: "inkling".into(),

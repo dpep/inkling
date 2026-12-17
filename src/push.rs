@@ -104,13 +104,11 @@ fn line(group: &[&Event]) -> String {
 /// line, they cost more of a turn than the news.
 fn hint(event: &Event) -> String {
     match (&event.reference, event.axis) {
-        (Reference::GitHubPullRequest { .. }, Axis::Comments) if event.lines > 0 => {
+        (Reference::GitHub { .. }, Axis::Comments) if event.lines > 0 => {
             let place = if event.lines == 1 { "a line" } else { "lines" };
             format!(", {} on {place}", event.lines)
         }
-        (Reference::GitHubPullRequest { .. }, Axis::Checks)
-            if event.to == CheckState::Failure.as_str() =>
-        {
+        (Reference::GitHub { .. }, Axis::Checks) if event.to == CheckState::Failure.as_str() => {
             event
                 .job
                 .map(|job| format!(" (job {job})"))
@@ -241,7 +239,7 @@ pub fn tally(count: u64, noun: Noun, partial: bool, from: &[&str], tags: &[&str]
 /// never carries. Slack's is the MCP tool call an agent would make.
 pub fn more(event: &Event) -> Option<String> {
     match &event.reference {
-        Reference::GitHubPullRequest {
+        Reference::GitHub {
             host,
             owner,
             repo,
@@ -275,13 +273,14 @@ pub fn more(event: &Event) -> Option<String> {
                 _ => None,
             }
         }
-        Reference::SlackChannel { channel, .. } if event.axis == Axis::Messages => {
-            Some(match &event.after {
+        Reference::SlackChannel { channel, .. } => match event.axis {
+            Axis::Messages => Some(match &event.after {
                 Some(ts) => format!("slack_read_channel channel_id={channel} oldest={ts}"),
                 None => format!("slack_read_channel channel_id={channel}"),
-            })
-        }
-        _ => None,
+            }),
+            _ => None,
+        },
+        Reference::JiraIssue { .. } => None,
     }
 }
 
@@ -646,7 +645,7 @@ mod tests {
     use super::*;
     use crate::adapters::watches_json::{PUSH_BUDGET, PUSH_WINDOW, RETENTION};
 
-    use crate::domain::watch::{Actors, FailedCheck, Receipt, Sighting, Standing};
+    use crate::domain::watch::{Actors, FailedCheck, Receipt, Sighting, Standing, Transition};
     use crate::secret::Secret;
     use crate::testing::FixedClock;
     use std::cell::RefCell;
@@ -720,7 +719,7 @@ mod tests {
     }
 
     fn pr(number: u64) -> Reference {
-        Reference::GitHubPullRequest {
+        Reference::GitHub {
             host: "github.com".into(),
             owner: "dpep".into(),
             repo: "inkling".into(),
@@ -729,18 +728,14 @@ mod tests {
     }
 
     fn sighting(state: State, checks: Option<CheckState>) -> Sighting {
-        Sighting {
-            discussion: None,
-            standing: Standing::PullRequest {
+        Sighting::new(
+            Standing::GitHub {
                 state,
                 checks,
                 comments: None,
             },
-            title: "Add the session socket sink".into(),
-            failing: None,
-            head: None,
-            by: Default::default(),
-        }
+            "Add the session socket sink",
+        )
     }
 
     fn address(path: &str) -> SessionAddress {
@@ -909,20 +904,8 @@ mod tests {
 
     fn event(axis: Axis, from: &str, to: &str, detail: &str) -> Event {
         Event {
-            seq: 1,
-            at: now(),
-            reference: slack(),
-            axis,
-            from: from.into(),
-            to: to.into(),
-            title: String::new(),
             detail: Some(detail.into()).filter(|d: &String| !d.is_empty()),
-            job: None,
-            receipt_for: Default::default(),
-            partial: false,
-            lines: 0,
-            after: None,
-            audience: Default::default(),
+            ..Event::new(1, now(), slack(), Transition::new(axis, from, to))
         }
     }
 
@@ -1920,16 +1903,14 @@ mod tests {
         let mut watches = Watches::default();
         let key = Reference::JiraIssue { key: "AI-1".into() };
         watches.watch(&key, "s", forever(), now());
-        let issue = |status: &str| Sighting {
-            standing: Standing::Issue {
-                status: status.into(),
-                category: crate::domain::watch::Category::Indeterminate,
-            },
-            title: "Try the watch feature".into(),
-            failing: None,
-            head: None,
-            by: Default::default(),
-            discussion: None,
+        let issue = |status: &str| {
+            Sighting::new(
+                Standing::JiraIssue {
+                    status: status.into(),
+                    category: crate::domain::watch::Category::Indeterminate,
+                },
+                "Try the watch feature",
+            )
         };
         watches.record(&[(key.clone(), issue("To Do"))], now());
         watches.record(&[(key, issue("In Review"))], now());

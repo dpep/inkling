@@ -12,7 +12,7 @@
 //! Only the shelling out would change if this ever moved to REST.
 
 use crate::domain::watch::Category;
-use crate::ports::{IssueLookup, IssueProvider, IssueStatus, ProviderError, RefError};
+use crate::ports::{JiraIssueLookup, JiraIssueProvider, JiraIssueStatus, ProviderError, RefError};
 use serde::Deserialize;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -148,11 +148,11 @@ impl<S: Shell> JiraProvider<S> {
     }
 }
 
-impl<S: Shell> IssueProvider for JiraProvider<S> {
+impl<S: Shell> JiraIssueProvider for JiraProvider<S> {
     /// One call per key: `acli`'s `view` takes a single key on the command
     /// line, and batching would mean writing a temp file for it. At a handful
     /// of watched issues that trade isn't close.
-    fn read(&self, keys: &[String]) -> Result<Vec<IssueLookup>, ProviderError> {
+    fn read(&self, keys: &[String]) -> Result<Vec<JiraIssueLookup>, ProviderError> {
         keys.iter()
             .zip(self.views(keys))
             .map(|(key, view)| {
@@ -182,7 +182,7 @@ fn refusal(message: &str) -> RefError {
     }
 }
 
-fn interpret(raw: &str) -> Result<IssueStatus, RefError> {
+fn interpret(raw: &str) -> Result<JiraIssueStatus, RefError> {
     // A single key can come back as the resource or as a one-element list —
     // `view` also reads keys from a file — so accept either. Branch on the
     // first character rather than trying one shape and falling back to the
@@ -208,7 +208,7 @@ fn interpret(raw: &str) -> Result<IssueStatus, RefError> {
     let Some(status) = issue.fields.status else {
         return Err(RefError::Other("acli reported no status field".into()));
     };
-    Ok(IssueStatus {
+    Ok(JiraIssueStatus {
         name: status.name,
         category: category(status.status_category.map(|c| c.key).unwrap_or_default()),
         summary: issue.fields.summary,
@@ -298,7 +298,7 @@ mod tests {
         }
     }
 
-    fn read_one(reply: Result<String, Failure>) -> Result<IssueStatus, RefError> {
+    fn read_one(reply: Result<String, Failure>) -> Result<JiraIssueStatus, RefError> {
         let provider = JiraProvider::with_shell(Canned::of(vec![reply]));
         provider
             .read(&["AI-1".to_string()])

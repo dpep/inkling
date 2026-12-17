@@ -4,7 +4,7 @@
 //! core never learns whether Slack is reached over MCP or the Web API, or
 //! whether state lives in a file or a database.
 
-use crate::domain::model::{Reference, State};
+use crate::domain::model::{Reference, Source, State};
 use crate::domain::wait::CheckState;
 use crate::domain::watch::{Actors, Category, Discussion, FailedCheck, Head};
 use chrono::{DateTime, Utc};
@@ -35,10 +35,10 @@ impl ProviderError {
     /// How a failure of the provider that reads `reference` begins, so a
     /// caller holding only its text can tell whose it was.
     pub fn prefix(reference: &Reference) -> &'static str {
-        match reference {
-            Reference::GitHubPullRequest { .. } => GITHUB_FAILED,
-            Reference::JiraIssue { .. } => JIRA_FAILED,
-            Reference::SlackMessage { .. } | Reference::SlackChannel { .. } => SLACK_FAILED,
+        match reference.source() {
+            Source::GitHub => GITHUB_FAILED,
+            Source::Jira => JIRA_FAILED,
+            Source::Slack => SLACK_FAILED,
         }
     }
 }
@@ -56,9 +56,6 @@ pub enum RefError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RefStatus {
     pub state: State,
-    /// Who opened it. Display only — worth showing because the person who
-    /// posted the link often isn't the person who wrote the code.
-    pub author: String,
     /// Display only. A bare `owner/repo#12` says nothing about what it is.
     pub title: String,
     /// Where CI stands, or `None` when the repository runs none.
@@ -81,7 +78,6 @@ impl RefStatus {
     pub fn new(state: State) -> Self {
         Self {
             state,
-            author: String::new(),
             title: String::new(),
             checks: None,
             failing: None,
@@ -101,9 +97,9 @@ pub trait StatusProvider {
     fn lookup(&self, references: &[Reference]) -> Result<Vec<Lookup>, ProviderError>;
 }
 
-/// What an issue tracker knows about one issue.
+/// What Jira knows about one issue.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct IssueStatus {
+pub struct JiraIssueStatus {
     /// The status as the project spells it — "In Review", not a category.
     /// This is what an event is about, so it isn't normalized away.
     pub name: String,
@@ -112,19 +108,19 @@ pub struct IssueStatus {
     pub summary: String,
 }
 
-/// Issues, kept separate from `StatusProvider` rather than generalized with
-/// it. The two upstreams answer different questions and their shapes have
+/// Jira issues, kept separate from `StatusProvider` rather than generalized
+/// with it. The two upstreams answer different questions and their shapes have
 /// nothing in common but the word "status" — one ordered ladder plus a CI
 /// rollup, one project-defined name plus a category. A common interface here
 /// would be a union with a discriminant, which is what `Standing` already is,
 /// one layer up where it earns itself. A third tracker is when this becomes a
 /// registry.
-pub trait IssueProvider {
-    fn read(&self, keys: &[String]) -> Result<Vec<IssueLookup>, ProviderError>;
+pub trait JiraIssueProvider {
+    fn read(&self, keys: &[String]) -> Result<Vec<JiraIssueLookup>, ProviderError>;
 }
 
-/// One issue's outcome, in-band like `Lookup`.
-pub type IssueLookup = (String, Result<IssueStatus, RefError>);
+/// One Jira issue's outcome, in-band like `Lookup`.
+pub type JiraIssueLookup = (String, Result<JiraIssueStatus, RefError>);
 
 /// What a Slack message has gathered since it was posted.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

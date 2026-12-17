@@ -15,10 +15,10 @@
 use crate::adapters::lock::FileLock;
 use crate::adapters::session_socket::SessionAddress;
 use crate::domain::detect::{Named, Pushed};
-use crate::domain::model::Reference;
+use crate::domain::model::{Reference, Source};
 use crate::domain::watch::{
-    Acted, Axis, Event, Head, Reacted, Receipt, Receipts, Sighting, Span, Standing, reading,
-    replied,
+    Acted, Axis, Event, Head, Reacted, Receipt, Receipts, Sighting, Span, Standing, Transition,
+    reading, replied,
 };
 use crate::ports::StoreError;
 use chrono::{DateTime, TimeDelta, Utc};
@@ -92,10 +92,10 @@ pub const GONE_AFTER: u32 = 3;
 
 /// The least time between attempts to read this kind of reference.
 fn attempt_floor(reference: &Reference) -> TimeDelta {
-    match reference {
-        Reference::SlackMessage { .. } | Reference::SlackChannel { .. } => SLACK_READ_FLOOR,
-        Reference::JiraIssue { .. } => JIRA_READ_FLOOR,
-        _ => TimeDelta::zero(),
+    match reference.source() {
+        Source::GitHub => TimeDelta::zero(),
+        Source::Jira => JIRA_READ_FLOOR,
+        Source::Slack => SLACK_READ_FLOOR,
     }
 }
 
@@ -356,7 +356,7 @@ impl Watches {
                     .is_some_and(|head| head.is(repo, branch))
             })
             .filter(|watch| {
-                matches!(&watch.reference, Reference::GitHubPullRequest { host: h, .. }
+                matches!(&watch.reference, Reference::GitHub { host: h, .. }
                     if h.eq_ignore_ascii_case(host))
             })
             .map(|watch| watch.reference.clone())
@@ -517,7 +517,7 @@ impl Watches {
     /// Slack message: its floor is what keeps reads from costing more.
     pub fn retry(&mut self, references: &[Reference]) {
         for reference in references {
-            if let Reference::JiraIssue { .. } = reference
+            if reference.source() == Source::Jira
                 && let Some(watch) = self.watches.get_mut(&reference.key())
             {
                 watch.tried_at = None;
@@ -656,15 +656,6 @@ impl Watches {
             .collect()
     }
 
-    /// What is still worth asking about.
-    pub fn active(&self, now: DateTime<Utc>) -> Vec<Reference> {
-        self.watches
-            .values()
-            .filter(|watch| watch.deadline > now && !self.paused(watch))
-            .map(|watch| watch.reference.clone())
-            .collect()
-    }
-
     /// Whether any watch is due a reading, i.e. whether the next reader should
     /// pay for a poll before answering. `floor` is the youngest reading the
     /// caller will pay to replace; the schedule decides the rest.
@@ -791,20 +782,10 @@ impl Watches {
                     .cloned()
                     .collect();
                 fresh.push(Event {
-                    seq: self.last_seq,
-                    at: observed_at,
-                    reference: reference.clone(),
-                    axis: moved.axis,
-                    from: moved.from,
-                    to: moved.to,
                     title: sighting.title.clone(),
-                    detail: moved.detail,
-                    job: moved.job,
                     receipt_for,
-                    partial: moved.partial,
-                    lines: moved.lines,
-                    after: moved.after,
                     audience: audience.clone(),
+                    ..Event::new(self.last_seq, observed_at, reference.clone(), moved)
                 });
             }
             for mine in watch.receipts.values_mut() {
@@ -851,21 +832,11 @@ impl Watches {
             };
             self.last_seq += 1;
             tracing::info!(reference = %reference, seq = self.last_seq, "watch gone");
+            let ended = Transition::new(Axis::of(&watch.reference), "watched", "gone");
             fresh.push(Event {
-                seq: self.last_seq,
-                at: observed_at,
-                axis: Axis::of(&watch.reference),
-                reference: watch.reference,
-                from: "watched".into(),
-                to: "gone".into(),
                 title: watch.seen.map(|seen| seen.title).unwrap_or_default(),
-                detail: None,
-                job: None,
-                receipt_for: BTreeSet::new(),
-                partial: false,
-                lines: 0,
-                after: None,
                 audience: watch.owners,
+                ..Event::new(self.last_seq, observed_at, watch.reference, ended)
             });
         }
         self.events.extend(fresh.iter().cloned());
@@ -1404,7 +1375,7 @@ mod tests {
     use crate::domain::watch::{Axis, Category};
 
     fn pr(number: u64) -> Reference {
-        Reference::GitHubPullRequest {
+        Reference::GitHub {
             host: "github.com".into(),
             owner: "dpep".into(),
             repo: "inkling".into(),
@@ -1449,32 +1420,24 @@ mod tests {
     }
 
     fn seen_pull(state: State, checks: Option<CheckState>) -> Sighting {
-        Sighting {
-            discussion: None,
-            standing: Standing::PullRequest {
+        Sighting::new(
+            Standing::GitHub {
                 state,
                 checks,
                 comments: None,
             },
-            title: "Add inkling wait".into(),
-            failing: None,
-            head: None,
-            by: Default::default(),
-        }
+            "Add inkling wait",
+        )
     }
 
     fn seen_issue(status: &str, category: Category) -> Sighting {
-        Sighting {
-            discussion: None,
-            standing: Standing::Issue {
+        Sighting::new(
+            Standing::JiraIssue {
                 status: status.into(),
                 category,
             },
-            title: "Try the watch feature".into(),
-            failing: None,
-            head: None,
-            by: Default::default(),
-        }
+            "Try the watch feature",
+        )
     }
 
     /// A store with one watch, asked for by `owners`, baselined at `state`.
@@ -1610,7 +1573,7 @@ mod tests {
     fn an_expired_watch_stops_being_polled_and_is_collected() {
         let mut watches = Watches::default();
         watches.watch(&pr(3), "s-1", at("2026-09-20T11:59:00Z"), now());
-        assert!(watches.active(now()).is_empty(), "past its deadline");
+        assert!(!watches.due(now(), TimeDelta::zero()), "past its deadline");
 
         watches.collect_garbage(now(), RETENTION);
         assert!(watches.watches.is_empty());
@@ -1682,7 +1645,7 @@ mod tests {
         let mut watches = watched_by(&["a", "b"], State::Open);
         assert_eq!(watches.unwatch(&pr(3), "a"), Unwatched::StillWatched);
         assert_eq!(
-            watches.active(now()).len(),
+            watches.watches.len(),
             1,
             "one poll still serves whoever is left"
         );
@@ -1692,7 +1655,7 @@ mod tests {
         assert_eq!(watches.take("b", now()).len(), 1);
 
         assert_eq!(watches.unwatch(&pr(3), "b"), Unwatched::Removed);
-        assert!(watches.active(now()).is_empty());
+        assert!(watches.watches.is_empty());
         assert_eq!(
             watches.unwatch(&pr(3), "b"),
             Unwatched::Absent,
@@ -1757,17 +1720,13 @@ mod tests {
     }
 
     fn seen_message() -> Sighting {
-        Sighting {
-            discussion: None,
-            standing: Standing::Message {
+        Sighting::new(
+            Standing::Message {
                 reactions: Default::default(),
                 replies: Default::default(),
             },
-            title: String::new(),
-            failing: None,
-            head: None,
-            by: Default::default(),
-        }
+            "",
+        )
     }
 
     #[test]
@@ -2322,7 +2281,7 @@ mod tests {
                 .seen
                 .as_ref()
                 .map(|s| &s.standing),
-            Some(&Standing::PullRequest {
+            Some(&Standing::GitHub {
                 state: State::Approved,
                 checks: None,
                 comments: None,
@@ -2373,6 +2332,79 @@ mod tests {
         std::fs::write(&path, r#"{"version": 99}"#).unwrap();
         let store = WatchStore::new(&path);
         assert!(store.update(now(), |_| ()).is_err());
+    }
+
+    #[test]
+    fn stored_kinds_keep_their_names() {
+        // Every store already on disk spells them this way.
+        fn pinned<T>(value: T, json: &str)
+        where
+            T: serde::Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug,
+        {
+            assert_eq!(serde_json::to_string(&value).unwrap(), json);
+            assert_eq!(serde_json::from_str::<T>(json).unwrap(), value);
+        }
+
+        pinned(
+            Reference::GitHub {
+                host: "github.com".into(),
+                owner: "o".into(),
+                repo: "r".into(),
+                number: 7,
+            },
+            r#"{"GitHubPullRequest":{"host":"github.com","owner":"o","repo":"r","number":7}}"#,
+        );
+        pinned(
+            Reference::JiraIssue { key: "AI-1".into() },
+            r#"{"JiraIssue":{"key":"AI-1"}}"#,
+        );
+        pinned(
+            Reference::SlackMessage {
+                channel: "C1".into(),
+                ts: "1.2".into(),
+                thread: None,
+            },
+            r#"{"SlackMessage":{"channel":"C1","ts":"1.2","thread":null}}"#,
+        );
+        pinned(
+            Reference::SlackChannel {
+                channel: "C1".into(),
+                name: None,
+            },
+            r#"{"SlackChannel":{"channel":"C1","name":null}}"#,
+        );
+
+        pinned(
+            Standing::GitHub {
+                state: State::Open,
+                checks: Some(CheckState::Pending),
+                comments: None,
+            },
+            r#"{"kind":"pull_request","state":"open","checks":"pending"}"#,
+        );
+        pinned(
+            Standing::JiraIssue {
+                status: "In Review".into(),
+                category: Category::Indeterminate,
+            },
+            r#"{"kind":"issue","status":"In Review","category":"indeterminate"}"#,
+        );
+        pinned(
+            Standing::Message {
+                reactions: Default::default(),
+                replies: Default::default(),
+            },
+            r#"{"kind":"message","reactions":{},"replies":{}}"#,
+        );
+        pinned(
+            Standing::Channel {
+                count: 0,
+                newest: None,
+                arrived: Default::default(),
+                more: false,
+            },
+            r#"{"kind":"channel","count":0,"newest":null,"arrived":{},"more":false}"#,
+        );
     }
 
     /// A tripwire rather than a test: it stops compiling when a stored type
@@ -2456,7 +2488,7 @@ mod tests {
             } = subscriber;
         }
         match standing {
-            Standing::PullRequest {
+            Standing::GitHub {
                 state,
                 checks,
                 comments,
@@ -2480,7 +2512,7 @@ mod tests {
                      }| (),
                 );
             }
-            Standing::Issue {
+            Standing::JiraIssue {
                 status: _,
                 category: Category::New | Category::Indeterminate | Category::Done,
             } => {}
@@ -2505,7 +2537,7 @@ mod tests {
             | Axis::Messages => {}
         }
         match reference {
-            Reference::GitHubPullRequest {
+            Reference::GitHub {
                 host: _,
                 owner: _,
                 repo: _,
@@ -2583,9 +2615,7 @@ mod tests {
     }
 
     fn is_live(watches: &Watches, at: DateTime<Utc>) -> bool {
-        watches.due_now(at, TimeDelta::zero()) == [pr(3)]
-            && watches.active(at) == [pr(3)]
-            && watches.next_read().is_some()
+        watches.due_now(at, TimeDelta::zero()) == [pr(3)] && watches.next_read().is_some()
     }
 
     #[test]
@@ -2600,7 +2630,6 @@ mod tests {
             watches.due_now(later, TimeDelta::zero()).is_empty(),
             "not read"
         );
-        assert!(watches.active(later).is_empty());
         assert_eq!(watches.next_read(), None, "nothing to wake a server for");
         assert_eq!(watches.watches.len(), 1, "paused, not cancelled");
     }

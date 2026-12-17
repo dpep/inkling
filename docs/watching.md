@@ -32,8 +32,8 @@ a flag added quietly.
 
 ## The model
 
-Inkling's chain is `Reference → State → signal`. `wait` is one way to consume
-it; this is another. The one new idea:
+A wait blocks until a reference gets somewhere; a watch reports each move. The
+one new idea:
 
 > A **standing** is where a reference is now. An **event** is the difference
 > between two standings. Subscribers are told differences, never standings.
