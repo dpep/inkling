@@ -14,7 +14,7 @@
 
 use crate::adapters::lock::FileLock;
 use crate::adapters::watches_json::{Seen, Watch, WatchStore, Watches};
-use crate::domain::model::Reference;
+use crate::domain::model::{Reference, Source};
 use crate::domain::slack::ts_key;
 use crate::domain::watch::{Actors, Event, Sighting, Span, Standing};
 use crate::ports::{
@@ -72,14 +72,11 @@ const NAMED_FAILURES: usize = 5;
 
 /// Read through the bridge: slow and paid for, so only some callers do.
 fn is_slack(reference: &Reference) -> bool {
-    matches!(
-        reference,
-        Reference::SlackMessage { .. } | Reference::SlackChannel { .. }
-    )
+    reference.source() == Source::Slack
 }
 
 fn is_jira(reference: &Reference) -> bool {
-    matches!(reference, Reference::JiraIssue { .. })
+    reference.source() == Source::Jira
 }
 
 /// Whether anything a caller without the bridge would read is due: what the
@@ -173,18 +170,18 @@ impl Poller<'_> {
             });
         }
 
-        let count = |is: fn(&Reference) -> bool| references.iter().filter(|r| is(r)).count();
-        let pulls = count(|r| matches!(r, Reference::GitHub { .. }));
-        let messages = count(is_slack);
         let mut polled = Polled {
             watched: references.len(),
             ..Polled::default()
         };
-        let (slow, quick): (Vec<Reference>, Vec<Reference>) =
-            references.iter().cloned().partition(is_slack);
-        let (github, jira): (Vec<Reference>, Vec<Reference>) = quick
-            .into_iter()
-            .partition(|r| matches!(r, Reference::GitHub { .. }));
+        let (mut github, mut jira, mut slack) = (Vec::new(), Vec::new(), Vec::new());
+        for reference in references {
+            match reference.source() {
+                Source::GitHub => github.push(reference),
+                Source::Jira => jira.push(reference),
+                Source::Slack => slack.push(reference),
+            }
+        }
         let mut first = true;
         let mut go_on = || std::mem::take(&mut first) || go_on();
         if !github.is_empty() && go_on() {
@@ -194,7 +191,7 @@ impl Poller<'_> {
         // As many issues as are read at once, so one that hangs holds up only
         // those beside it, and each is stamped close to when it was read.
         let few = jira.chunks(crate::adapters::jira_acli::CONCURRENCY);
-        for group in few.chain(slow.chunks(1)) {
+        for group in few.chain(slack.chunks(1)) {
             if !go_on() {
                 break;
             }
@@ -207,12 +204,12 @@ impl Poller<'_> {
 
         tracing::info!(
             why,
-            watched = references.len(),
+            watched = polled.watched,
             // Split by provider because they cost differently: pull requests
             // are one batched query, issues one `acli` apiece.
-            github = pulls,
-            jira = references.len() - pulls - messages,
-            slack = messages,
+            github = github.len(),
+            jira = jira.len(),
+            slack = slack.len(),
             read = polled.sightings.len(),
             events = polled.events.len(),
             failures = polled.failures.len(),
@@ -328,11 +325,17 @@ impl Poller<'_> {
     ) -> Vec<(Reference, Sighting)> {
         let mut seen = Vec::new();
 
-        let pulls: Vec<Reference> = references
-            .iter()
-            .filter(|r| matches!(r, Reference::GitHub { .. }))
-            .cloned()
-            .collect();
+        let (mut pulls, mut keys) = (Vec::new(), Vec::new());
+        let (mut messages, mut channels) = (Vec::new(), Vec::new());
+        for reference in references {
+            match reference {
+                Reference::GitHub { .. } => pulls.push(reference.clone()),
+                Reference::JiraIssue { key } => keys.push(key.clone()),
+                Reference::SlackMessage { .. } => messages.push(reference.clone()),
+                Reference::SlackChannel { .. } => channels.push(reference.clone()),
+            }
+        }
+
         if !pulls.is_empty() {
             match self.github.lookup(&pulls) {
                 Ok(lookups) => {
@@ -366,13 +369,6 @@ impl Poller<'_> {
             }
         }
 
-        let keys: Vec<String> = references
-            .iter()
-            .filter_map(|r| match r {
-                Reference::JiraIssue { key } => Some(key.clone()),
-                _ => None,
-            })
-            .collect();
         if let Some(jira) = self.jira.filter(|_| !keys.is_empty()) {
             match jira.read(&keys) {
                 Ok(lookups) => {
@@ -406,11 +402,6 @@ impl Poller<'_> {
             }
         }
 
-        let messages: Vec<Reference> = references
-            .iter()
-            .filter(|r| matches!(r, Reference::SlackMessage { .. }))
-            .cloned()
-            .collect();
         if let Some(slack) = self.slack.filter(|_| !messages.is_empty()) {
             match slack.read(&messages) {
                 Ok(lookups) => {
@@ -447,7 +438,7 @@ impl Poller<'_> {
         }
 
         if let Some(slack) = self.slack {
-            self.channels(slack, references, &mut seen, failures, gone);
+            self.channels(slack, &channels, &mut seen, failures, gone);
         }
         seen
     }

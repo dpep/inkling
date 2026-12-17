@@ -6,7 +6,7 @@
 //! in-band failure the port asks for.
 
 use crate::domain::detect::Pushed;
-use crate::domain::model::{Reference, State};
+use crate::domain::model::{Reference, Source, State};
 use crate::domain::wait::CheckState;
 use crate::domain::watch::{Actors, Discussion, FailedCheck, Head, Remark};
 use crate::ports::{Lookup, ProviderError, RefError, RefStatus, StatusProvider};
@@ -182,7 +182,7 @@ impl StatusProvider for GitHubProvider {
         // opinion on a Jira key, and the watch loop routes those elsewhere.
         let pulls: Vec<Reference> = references
             .iter()
-            .filter(|r| matches!(r, Reference::GitHub { .. }))
+            .filter(|r| r.source() == Source::GitHub)
             .cloned()
             .collect();
         if pulls.is_empty() {

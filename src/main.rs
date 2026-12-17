@@ -1377,6 +1377,8 @@ fn wait_targets(
     hosts: &[String],
     known: &[inkling::domain::model::Reference],
 ) -> Result<Vec<inkling::domain::model::Reference>, String> {
+    use inkling::domain::model::Reference;
+
     let (channels, references) = classify(targets, hosts, known)?;
     if let Some(word) = channels.first() {
         if word.starts_with('#') || slack_claude::looks_like_channel_id(word) {
@@ -1387,31 +1389,32 @@ fn wait_targets(
              or a shorter form matching something watched"
         ));
     }
-    // A Jira issue has no merge ladder to threshold against, so `--until`
-    // could say nothing about one. Watching it is the answer that exists.
-    if let Some(channel) = references
-        .iter()
-        .find(|r| matches!(r, inkling::domain::model::Reference::SlackChannel { .. }))
-    {
-        return Err(format!("{channel}: wait takes pull requests, not channels"));
-    }
-    if let Some(message) = references
-        .iter()
-        .find(|r| matches!(r, inkling::domain::model::Reference::SlackMessage { .. }))
-    {
-        return Err(format!(
-            "{message}: wait takes pull requests — for a Slack message use \
-             `inkling watch` and `inkling events`"
-        ));
-    }
-    if let Some(issue) = references
-        .iter()
-        .find(|r| matches!(r, inkling::domain::model::Reference::JiraIssue { .. }))
-    {
-        return Err(format!(
-            "{issue}: wait takes pull requests — for a Jira issue use \
-             `inkling watch {issue}` and `inkling events`"
-        ));
+    // Ranked, so the refusal for a mix of kinds doesn't depend on their order.
+    let refused = references.iter().filter_map(|reference| match reference {
+        Reference::GitHub { .. } => None,
+        Reference::SlackChannel { .. } => Some((
+            0,
+            format!("{reference}: wait takes pull requests, not channels"),
+        )),
+        Reference::SlackMessage { .. } => Some((
+            1,
+            format!(
+                "{reference}: wait takes pull requests — for a Slack message use \
+                 `inkling watch` and `inkling events`"
+            ),
+        )),
+        // A Jira issue has no merge ladder to threshold against, so `--until`
+        // could say nothing about one. Watching it is the answer that exists.
+        Reference::JiraIssue { .. } => Some((
+            2,
+            format!(
+                "{reference}: wait takes pull requests — for a Jira issue use \
+                 `inkling watch {reference}` and `inkling events`"
+            ),
+        )),
+    });
+    if let Some((_, refusal)) = refused.min_by_key(|(rank, _)| *rank) {
+        return Err(refusal);
     }
     Ok(references)
 }
@@ -4510,6 +4513,19 @@ mod tests {
             let error = wait_targets(&[target.to_string()], &hosts(), &[]).unwrap_err();
             assert!(error.contains("not channels"), "{error}");
         }
+    }
+
+    #[test]
+    fn wait_refuses_a_mix_of_kinds_the_same_way_in_any_order() {
+        let (jira, message) = ("AI-1", "slack:C0123ABCD/1786596050.245879");
+        let channel = "https://acme.slack.com/archives/C0123ABCD";
+        let refused = |targets: &[&str]| {
+            let targets: Vec<String> = targets.iter().map(ToString::to_string).collect();
+            wait_targets(&targets, &hosts(), &[]).unwrap_err()
+        };
+        assert!(refused(&[jira, message]).starts_with(message));
+        assert!(refused(&[message, jira]).starts_with(message));
+        assert!(refused(&[jira, message, channel]).contains("not channels"));
     }
 
     #[test]

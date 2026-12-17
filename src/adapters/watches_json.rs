@@ -15,7 +15,7 @@
 use crate::adapters::lock::FileLock;
 use crate::adapters::session_socket::SessionAddress;
 use crate::domain::detect::{Named, Pushed};
-use crate::domain::model::Reference;
+use crate::domain::model::{Reference, Source};
 use crate::domain::watch::{
     Acted, Axis, Event, Head, Reacted, Receipt, Receipts, Sighting, Span, Standing, reading,
     replied,
@@ -92,10 +92,10 @@ pub const GONE_AFTER: u32 = 3;
 
 /// The least time between attempts to read this kind of reference.
 fn attempt_floor(reference: &Reference) -> TimeDelta {
-    match reference {
-        Reference::SlackMessage { .. } | Reference::SlackChannel { .. } => SLACK_READ_FLOOR,
-        Reference::JiraIssue { .. } => JIRA_READ_FLOOR,
-        _ => TimeDelta::zero(),
+    match reference.source() {
+        Source::GitHub => TimeDelta::zero(),
+        Source::Jira => JIRA_READ_FLOOR,
+        Source::Slack => SLACK_READ_FLOOR,
     }
 }
 
@@ -517,7 +517,7 @@ impl Watches {
     /// Slack message: its floor is what keeps reads from costing more.
     pub fn retry(&mut self, references: &[Reference]) {
         for reference in references {
-            if let Reference::JiraIssue { .. } = reference
+            if reference.source() == Source::Jira
                 && let Some(watch) = self.watches.get_mut(&reference.key())
             {
                 watch.tried_at = None;

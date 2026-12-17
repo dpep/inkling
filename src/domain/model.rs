@@ -57,7 +57,33 @@ pub enum Reference {
     },
 }
 
+/// The upstream a reference is read from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    GitHub,
+    Jira,
+    Slack,
+}
+
+impl Source {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Source::GitHub => "github",
+            Source::Jira => "jira",
+            Source::Slack => "slack",
+        }
+    }
+}
+
 impl Reference {
+    pub fn source(&self) -> Source {
+        match self {
+            Reference::GitHub { .. } => Source::GitHub,
+            Reference::JiraIssue { .. } => Source::Jira,
+            Reference::SlackMessage { .. } | Reference::SlackChannel { .. } => Source::Slack,
+        }
+    }
+
     /// A pull request, lowercased: GitHub ignores case in all three, and the
     /// key is case-sensitive, so `CLI/Cli#1` and `cli/cli#1` must spell alike.
     pub fn pull_request(host: &str, owner: &str, repo: &str, number: u64) -> Self {

@@ -273,13 +273,14 @@ pub fn more(event: &Event) -> Option<String> {
                 _ => None,
             }
         }
-        Reference::SlackChannel { channel, .. } if event.axis == Axis::Messages => {
-            Some(match &event.after {
+        Reference::SlackChannel { channel, .. } => match event.axis {
+            Axis::Messages => Some(match &event.after {
                 Some(ts) => format!("slack_read_channel channel_id={channel} oldest={ts}"),
                 None => format!("slack_read_channel channel_id={channel}"),
-            })
-        }
-        _ => None,
+            }),
+            _ => None,
+        },
+        Reference::JiraIssue { .. } => None,
     }
 }
 

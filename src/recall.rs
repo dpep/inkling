@@ -13,7 +13,7 @@
 //! prose here, and only its own (docs/watching.md, "Recall"). `search` is a
 //! trigram full-text index over titles and that prose.
 
-use crate::domain::model::{Reference, State};
+use crate::domain::model::{Reference, Source, State};
 use crate::domain::watch::{Axis, Event, Sighting, Standing};
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -713,7 +713,7 @@ fn upsert(
             OR items.state IS NOT coalesce(?5, items.state)",
         params![
             key,
-            source(reference),
+            reference.source().as_str(),
             url(reference),
             title,
             state,
@@ -746,16 +746,11 @@ fn index(
 }
 
 /// Every upstream an item can come from, as `--source` names them.
-pub const SOURCES: &[&str] = &["github", "jira", "slack"];
-
-/// Which of `SOURCES` a reference belongs to.
-fn source(reference: &Reference) -> &'static str {
-    match reference {
-        Reference::GitHub { .. } => SOURCES[0],
-        Reference::JiraIssue { .. } => SOURCES[1],
-        Reference::SlackMessage { .. } | Reference::SlackChannel { .. } => SOURCES[2],
-    }
-}
+pub const SOURCES: &[&str] = &[
+    Source::GitHub.as_str(),
+    Source::Jira.as_str(),
+    Source::Slack.as_str(),
+];
 
 /// Where to open it, when that can be said without asking anyone. Jira and
 /// Slack links need a site or workspace Inkling doesn't keep.
@@ -767,7 +762,9 @@ fn url(reference: &Reference) -> Option<String> {
             repo,
             number,
         } => Some(format!("https://{host}/{owner}/{repo}/pull/{number}")),
-        _ => None,
+        Reference::JiraIssue { .. }
+        | Reference::SlackMessage { .. }
+        | Reference::SlackChannel { .. } => None,
     }
 }
 

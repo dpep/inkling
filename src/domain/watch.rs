@@ -12,7 +12,7 @@
 //! one enum would either lose the status name, which is the whole content of a
 //! Jira event, or bolt a spare field onto every pull request.
 
-use crate::domain::model::{Reference, State};
+use crate::domain::model::{Reference, Source, State};
 use crate::domain::wait::CheckState;
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
@@ -126,9 +126,9 @@ impl Axis {
     /// The axis a reference's own standing moves on, which is where its end
     /// (`watched → gone`) is said too.
     pub fn of(reference: &Reference) -> Axis {
-        match reference {
-            Reference::JiraIssue { .. } => Axis::Status,
-            _ => Axis::State,
+        match reference.source() {
+            Source::Jira => Axis::Status,
+            Source::GitHub | Source::Slack => Axis::State,
         }
     }
 
@@ -622,48 +622,49 @@ pub struct Reading {
 pub fn reading(before: Option<&Standing>, after: &Sighting) -> Reading {
     let mut standing = carried_over(before, &after.standing);
     let mut moved = before.map_or_else(Vec::new, |before| compared(before, &standing, after));
-    if let Standing::GitHub {
-        state: now,
-        comments,
-        ..
-    } = &mut standing
-    {
-        let (had, was) = match before {
-            Some(Standing::GitHub {
-                comments, state, ..
-            }) => (comments.as_ref(), Some(*state)),
-            _ => (None, None),
-        };
-        // An approval the state axis is about to name is one action, so it
-        // is said once, there.
-        let approved = *now == State::Approved && was.is_some_and(|was| was != State::Approved);
-        let (mark, said) = commented(had, after.discussion.as_ref(), approved, &after.by);
-        *comments = mark;
-        moved.extend(said);
-    }
-    if let (
+    match &mut standing {
+        Standing::GitHub {
+            state: now,
+            comments,
+            ..
+        } => {
+            let (had, was) = match before {
+                Some(Standing::GitHub {
+                    comments, state, ..
+                }) => (comments.as_ref(), Some(*state)),
+                _ => (None, None),
+            };
+            // An approval the state axis is about to name is one action, so it
+            // is said once, there.
+            let approved = *now == State::Approved && was.is_some_and(|was| was != State::Approved);
+            let (mark, said) = commented(had, after.discussion.as_ref(), approved, &after.by);
+            *comments = mark;
+            moved.extend(said);
+        }
         Standing::Channel {
             count,
             arrived,
             more,
             ..
-        },
-        Some(Standing::Channel {
-            count: had,
-            newest: was,
-            ..
-        }),
-    ) = (&mut standing, before)
-    {
-        let (total, said) = arrivals(was.as_deref(), *had, arrived, *more, &after.by);
-        *count = total;
-        moved.extend(said);
+        } => {
+            if let Some(Standing::Channel {
+                count: had,
+                newest: was,
+                ..
+            }) = before
+            {
+                let (total, said) = arrivals(was.as_deref(), *had, arrived, *more, &after.by);
+                *count = total;
+                moved.extend(said);
+            }
+        }
+        Standing::JiraIssue { .. } | Standing::Message { .. } => {}
     }
     Reading { standing, moved }
 }
 
-/// What moved between two standings, on every axis but comments, which need
-/// the reading's discussion as well as the standing.
+/// What moved between two standings, on every axis but the two `reading` counts
+/// itself: comments, and a channel's messages.
 fn compared(before: &Standing, standing: &Standing, after: &Sighting) -> Vec<Transition> {
     match (before, standing) {
         (
@@ -732,9 +733,15 @@ fn compared(before: &Standing, standing: &Standing, after: &Sighting) -> Vec<Tra
                 replies: are,
             },
         ) => conversation(had, were, has, are, &after.by),
-        // Same status, or a reference that somehow changed kind — which it
-        // can't, since a watch is keyed by the reference itself.
-        _ => Vec::new(),
+        // Same status, a channel, or a reference that somehow changed kind —
+        // which it can't, since a watch is keyed by the reference itself.
+        (
+            Standing::GitHub { .. }
+            | Standing::JiraIssue { .. }
+            | Standing::Message { .. }
+            | Standing::Channel { .. },
+            _,
+        ) => Vec::new(),
     }
 }
 

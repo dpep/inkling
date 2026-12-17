@@ -4,7 +4,7 @@
 //! core never learns whether Slack is reached over MCP or the Web API, or
 //! whether state lives in a file or a database.
 
-use crate::domain::model::{Reference, State};
+use crate::domain::model::{Reference, Source, State};
 use crate::domain::wait::CheckState;
 use crate::domain::watch::{Actors, Category, Discussion, FailedCheck, Head};
 use chrono::{DateTime, Utc};
@@ -35,10 +35,10 @@ impl ProviderError {
     /// How a failure of the provider that reads `reference` begins, so a
     /// caller holding only its text can tell whose it was.
     pub fn prefix(reference: &Reference) -> &'static str {
-        match reference {
-            Reference::GitHub { .. } => GITHUB_FAILED,
-            Reference::JiraIssue { .. } => JIRA_FAILED,
-            Reference::SlackMessage { .. } | Reference::SlackChannel { .. } => SLACK_FAILED,
+        match reference.source() {
+            Source::GitHub => GITHUB_FAILED,
+            Source::Jira => JIRA_FAILED,
+            Source::Slack => SLACK_FAILED,
         }
     }
 }

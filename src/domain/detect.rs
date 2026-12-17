@@ -597,7 +597,12 @@ impl Named {
                     owner, repo: name, ..
                 },
             ) => head.is_some_and(|h| h.branch == *branch) && in_repo(repo, owner, name),
-            _ => false,
+            (
+                Named::Number { .. } | Named::Branch { .. },
+                Reference::JiraIssue { .. }
+                | Reference::SlackMessage { .. }
+                | Reference::SlackChannel { .. },
+            ) => false,
         }
     }
 }
