@@ -1,0 +1,102 @@
+//! What a session is told, and isn't, from its hooks through to its inbox.
+
+mod support;
+
+use std::time::Duration;
+use support::{SESSION, World};
+
+/// Well under the 10s `acli` and 30s GitHub get to answer, so news that waited
+/// for either one is late.
+const PROMPTLY: Duration = Duration::from_secs(5);
+
+const PR: &str = "https://github.com/o/r/pull/1";
+
+fn transition(key: &str, status: &str) -> String {
+    format!("acli jira workitem transition --key {key} --status \"{status}\" --yes")
+}
+
+#[test]
+fn a_move_seen_while_its_command_runs_is_the_sessions_own() {
+    let world = World::new("mid");
+    world.issue("AI-1", "To Do");
+    world.inkling(&["watch", "AI-1"], "");
+
+    let command = format!("{} && make test", transition("AI-1", "In Progress"));
+    world.starts(&command);
+    world.issue("AI-1", "In Progress");
+    let events = world.read_until(1);
+    assert!(events[0].receipt_for.contains(SESSION));
+    world.ends(&command);
+    assert_eq!(world.hook("prompt", serde_json::json!({})), "");
+
+    // A teammate's move straight after is news, and the only thing told.
+    world.issue("AI-1", "Blocked");
+    world.told("→ Blocked");
+    assert!(!world.pushed().contains("To Do"), "{}", world.pushed());
+}
+
+/// `fails` stands in for a line whose last command failed.
+#[test]
+fn every_move_on_a_line_that_then_failed_is_the_sessions_own() {
+    let world = World::new("line");
+    world.issue("AI-1", "To Do");
+    world.issue("AI-2", "To Do");
+    world.inkling(&["watch", "AI-1", "AI-2"], "");
+
+    world.issue("AI-1", "In Progress");
+    world.issue("AI-2", "In Progress");
+    world.fails(&format!(
+        "{} && {} && make test",
+        transition("AI-1", "In Progress"),
+        transition("AI-2", "In Progress"),
+    ));
+    for event in world.read_until(2) {
+        assert!(event.receipt_for.contains(SESSION), "{event:?}");
+    }
+}
+
+#[test]
+fn jira_news_does_not_wait_for_github() {
+    let world = World::new("gh-hangs");
+    world.issue("AI-1", "To Do");
+    world.inkling(&["watch", "AI-1", PR], "");
+
+    world.github.hang();
+    world.eventually("a hung request", || world.github.is_hanging());
+
+    world.issue("AI-1", "In Progress");
+    let took = world.told("→ In Progress");
+    assert!(took < PROMPTLY, "{took:?}");
+}
+
+#[test]
+fn pull_request_news_does_not_wait_for_jira() {
+    let world = World::new("jira-hangs");
+    world.issue("AI-1", "To Do");
+    world.inkling(&["watch", "AI-1", PR], "");
+
+    world.jira_hangs();
+    world.eventually("a hung acli", || world.jira_is_hanging());
+
+    world.github.merge();
+    let took = world.told("→ merged");
+    assert!(took < PROMPTLY, "{took:?}");
+}
+
+#[test]
+fn a_newly_installed_build_takes_over_and_still_delivers() {
+    let world = World::new("handoff");
+    world.install();
+    world.issue("AI-1", "To Do");
+    world.inkling(&["watch", "AI-1"], "");
+    world.eventually("a server", || world.server().is_some());
+    let old = world.server();
+
+    world.install();
+    world.eventually("a new server", || {
+        world.server().is_some() && world.server() != old
+    });
+
+    world.issue("AI-1", "In Progress");
+    world.told("→ In Progress");
+}

@@ -1,0 +1,13 @@
+#!/bin/sh
+# A stand-in for `acli jira workitem view KEY --json …`. $FAKE_JIRA/KEY holds
+# the status on one line and its category (new|indeterminate|done) on the next.
+# $FAKE_JIRA/hang makes every call hang; a missing issue fails as acli does.
+issue="$FAKE_JIRA/$4"
+[ "$1 $2 $3" = "jira workitem view" ] || { echo "fake acli: unexpected: $*" >&2; exit 2; }
+if [ -e "$FAKE_JIRA/hang" ]; then
+  : > "$FAKE_JIRA/hanging"
+  exec sleep 60
+fi
+[ -e "$issue" ] || { echo "✗ Error: Issue does not exist or you do not have permission to see it." >&2; exit 1; }
+{ read -r status; read -r category; } < "$issue"
+printf '{"key":"%s","fields":{"summary":"an issue","status":{"name":"%s","statusCategory":{"key":"%s"}}}}\n' "$4" "$status" "$category"

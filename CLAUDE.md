@@ -36,6 +36,9 @@ surprises count too. Don't fix silently.
 
 - `make check` (test + fmt + clippy) green before every commit. Tests need no
   network.
+- `tests/end_to_end.rs` runs the real binary, hooks and server against a fake
+  `acli`, GitHub and session. A bug in how the parts fit together gets its test
+  there; `tests/support` has what each can be told to do.
 - `make install` copies the binary into `BIN_DIR`, so nothing you build is
   live behind the hooks until you install it, and a stale install means
   testing last week's tool.
