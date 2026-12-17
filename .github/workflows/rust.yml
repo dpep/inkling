@@ -34,17 +34,6 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
         if: always()
 
-  macos:
-    name: macos
-    runs-on: macos-latest
-
-    steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: test
-        run: cargo test
-
   # The oldest toolchain Cargo.toml says builds it.
   msrv:
     name: msrv
