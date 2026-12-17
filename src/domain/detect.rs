@@ -237,6 +237,26 @@ impl Why {
         }
     }
 
+    /// What a session did, from what made the hook notice it.
+    pub fn action(self) -> &'static str {
+        match self {
+            Why::Create => "opened",
+            Why::Comment | Why::JiraComment => "commented",
+            Why::Approve => "approved",
+            Why::RequestChanges => "requested changes",
+            Why::Reviewed => "reviewed",
+            Why::Merge => "merged",
+            Why::Ready => "readied",
+            Why::Draft => "drafted",
+            Why::AutoMerge => "enabled auto-merge",
+            Why::DisableAuto => "disabled auto-merge",
+            Why::Edit => "edited",
+            Why::View | Why::Checks | Why::JiraIssue | Why::Browse => "viewed",
+            Why::Push => "pushed",
+            Why::SlackSend | Why::ChatPost => "posted",
+        }
+    }
+
     /// How much it says about what the session did: of two reasons for one
     /// reference, the weightier is the one kept.
     fn weight(self) -> u8 {

@@ -2006,7 +2006,7 @@ fn captured(
     };
     let mut notes: Vec<Note> = touched
         .iter()
-        .map(|(reference, why)| did(reference, action(*why)))
+        .map(|(reference, why)| did(reference, why.action()))
         .collect();
     if input.failed() {
         return notes;
@@ -2060,27 +2060,6 @@ fn captured(
         }
     }
     notes
-}
-
-/// What a session did, from what made the hook notice it.
-fn action(why: inkling::domain::detect::Why) -> &'static str {
-    use inkling::domain::detect::Why;
-    match why {
-        Why::Create => "opened",
-        Why::Comment | Why::JiraComment => "commented",
-        Why::Approve => "approved",
-        Why::RequestChanges => "requested changes",
-        Why::Reviewed => "reviewed",
-        Why::Merge => "merged",
-        Why::Ready => "readied",
-        Why::Draft => "drafted",
-        Why::AutoMerge => "enabled auto-merge",
-        Why::DisableAuto => "disabled auto-merge",
-        Why::Edit => "edited",
-        Why::View | Why::Checks | Why::JiraIssue | Why::Browse => "viewed",
-        Why::Push => "pushed",
-        Why::SlackSend | Why::ChatPost => "posted",
-    }
 }
 
 /// The branch checked out where the session's Bash runs, which is what `gh pr
