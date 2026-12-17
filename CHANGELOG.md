@@ -3,7 +3,8 @@
 ## Unreleased
 
 **Upgrading.** `watches.json` becomes version 7 on its first write; an older build then leaves it
-alone and says so. Update every copy of `inkling` on the machine before running more than one.
+alone and says so. Update every copy of `inkling` on the machine before running more than one, and
+let a running `inkling wait` finish before waiting on an issue: an older one polls for both.
 
 ### New
 
@@ -25,6 +26,7 @@ alone and says so. Update every copy of `inkling` on the machine before running 
   argument of a command that runs, like `open <url>`.
 - **Every `gh pr …` and `acli jira workitem` on a line is watched**, not just the first of each, and
   recall keeps what each wrote.
+- **`inkling wait --until done` on several waits for all of them.** One closed was enough.
 - **`[serve]` durations of zero are refused.** `interval = "0s"` spun a core, and `max_lifetime =
   "0s"` started one server after another.
 - **`inkling status` counts the last day's events** where it says "in the last day". It counted all
