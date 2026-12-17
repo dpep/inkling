@@ -803,7 +803,8 @@ fn run(cli: &Cli, counted: &mut Counted) -> Result<i32, String> {
                     if paused > 0 {
                         println!("  paused    {paused} (every reader's session has ended)");
                     }
-                    println!("  events    {} in the last day", watched.events.len());
+                    let today = watched.moved_within(TimeDelta::hours(24), now);
+                    println!("  events    {today} in the last day");
                 }
                 Err(error) => println!("watching    unknown: {}", refused_store(error)),
             }

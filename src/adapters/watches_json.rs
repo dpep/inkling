@@ -692,6 +692,14 @@ impl Watches {
         !self.due_now(now, floor).is_empty()
     }
 
+    /// How many transitions happened in the last `span`.
+    pub fn moved_within(&self, span: TimeDelta, now: DateTime<Utc>) -> usize {
+        self.events
+            .iter()
+            .filter(|event| now - event.at < span)
+            .count()
+    }
+
     /// The batch for a poll: every live watch whose reading has come due.
     pub fn due_now(&self, now: DateTime<Utc>, floor: TimeDelta) -> Vec<Reference> {
         self.watches
@@ -2962,6 +2970,19 @@ mod tests {
             panic!("a version 2 store parses")
         };
         assert_eq!(watches.watches[&pr(3).key()].misses, 0);
+    }
+
+    #[test]
+    fn the_last_day_s_events_are_not_all_the_log_keeps() {
+        let mut watches = watching(State::Draft);
+        let day = TimeDelta::hours(24);
+        watches.record(&[(pr(3), seen_pull(State::Open, None))], now());
+        let later = now() + TimeDelta::hours(20);
+        watches.record(&[(pr(3), seen_pull(State::Approved, None))], later);
+        assert_eq!(watches.moved_within(day, later), 2);
+        let now = now() + TimeDelta::hours(30);
+        assert_eq!(watches.moved_within(day, now), 1);
+        assert_eq!(watches.events.len(), 2, "both are still kept");
     }
 
     #[test]

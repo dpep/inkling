@@ -16,6 +16,8 @@ alone and says so. Update every copy of `inkling` on the machine before running 
   a watch, including in a commit message, a pull request body or a heredoc. Now it counts only as an
   argument of a command that runs, like `open <url>`.
 - **Every `acli jira workitem` on a line is watched**, not just the first.
+- **`inkling status` counts the last day's events** where it says "in the last day". It counted all
+  it keeps, which is three days'.
 
 ## 0.6.0 — 2026-12-16
 
