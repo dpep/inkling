@@ -720,23 +720,39 @@ fn run(cli: &Cli, counted: &mut Counted) -> Result<i32, String> {
             slack_threads(&config, store.path())?;
             let clock = SystemClock;
             let recall = recall_store(&cli.common);
-            // Slack is the worker's, so a bridge call never holds up a tick.
+            // Each source is read by a worker of its own, so none waits on
+            // another and the loop is always free to deliver.
             let poller = || inkling::watch::Poller {
                 store: &watches,
                 github: &github,
-                jira: &jira,
+                jira: None,
                 slack: None,
                 clock: &clock,
                 recall: Some(&recall),
             };
             let work = inkling::push::Tick {
-                poller: poller(),
+                store: &watches,
                 sessions: &inkling::push::RealSessions,
                 clock: &clock,
             };
             let serving = serve_config(&config, &cli.common);
             let interval = serving.interval;
             let state = store.path().to_path_buf();
+            let github_worker = |beside: &inkling::serve::Beside| {
+                let poller = poller();
+                keep_reading(beside, interval, |_| {
+                    poller.poll_if_stale(TimeDelta::zero(), "serve")
+                });
+            };
+            let jira_worker = |beside: &inkling::serve::Beside| {
+                let poller = inkling::watch::Poller {
+                    jira: Some(&jira),
+                    ..poller()
+                };
+                keep_reading(beside, interval, |stop| {
+                    poller.poll_jira("serve-jira", stop)
+                });
+            };
             // Built on its own thread: the reader caches who you are in a
             // RefCell, which can't be shared.
             let slack_worker = |beside: &inkling::serve::Beside| {
@@ -747,18 +763,17 @@ fn run(cli: &Cli, counted: &mut Counted) -> Result<i32, String> {
                     slack: Some(&slack),
                     ..poller()
                 };
-                while !beside.stopping() {
-                    match poller.poll_slack("serve-slack", &|| beside.stopping()) {
-                        Ok(polled) if !polled.events.is_empty() => beside.wake(),
-                        Ok(_) => {}
-                        Err(error) => tracing::warn!(%error, "could not read slack watches"),
-                    }
-                    beside.nap(interval);
-                }
+                keep_reading(beside, interval, |stop| {
+                    poller.poll_slack("serve-slack", stop)
+                });
             };
 
-            match inkling::serve::run(serving, &work, Some(&slack_worker))
-                .map_err(|e| e.to_string())?
+            match inkling::serve::run(
+                serving,
+                &work,
+                &[&github_worker, &jira_worker, &slack_worker],
+            )
+            .map_err(|e| e.to_string())?
             {
                 inkling::serve::Outcome::AlreadyRunning => Ok(0),
                 inkling::serve::Outcome::Served(_) => Ok(0),
@@ -2752,6 +2767,28 @@ fn slack_channel<R: slack_claude::Runner>(
     })
 }
 
+/// One server worker: read what is due from its source, round after round, and
+/// wake the loop to deliver. `read` asks `stop` between one slow read and the
+/// next, which is also when what it has recorded so far can go out.
+fn keep_reading(
+    beside: &inkling::serve::Beside,
+    interval: std::time::Duration,
+    read: impl Fn(&dyn Fn() -> bool) -> Result<inkling::watch::Polled, inkling::ports::StoreError>,
+) {
+    let stop = || {
+        beside.wake();
+        beside.stopping()
+    };
+    while !beside.stopping() {
+        match read(&stop) {
+            Ok(polled) if !polled.events.is_empty() => beside.wake(),
+            Ok(_) => {}
+            Err(error) => tracing::warn!(%error, "could not read watches"),
+        }
+        beside.nap(interval);
+    }
+}
+
 /// Which watches a `poll` reads.
 enum Reading<'a> {
     /// Whatever the schedule says is due, and nothing younger than this,
@@ -2774,7 +2811,7 @@ fn poll(
     let poller = inkling::watch::Poller {
         store,
         github: &GitHubOnDemand(&config.github),
-        jira: &inkling::adapters::jira_acli::JiraProvider::new(),
+        jira: Some(&inkling::adapters::jira_acli::JiraProvider::new()),
         slack,
         clock,
         recall: Some(recall),

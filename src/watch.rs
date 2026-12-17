@@ -24,7 +24,8 @@ use chrono::{DateTime, TimeDelta, Utc};
 pub struct Poller<'a> {
     pub store: &'a WatchStore,
     pub github: &'a dyn StatusProvider,
-    pub jira: &'a dyn IssueProvider,
+    /// `None` in the server's GitHub worker; Jira has one of its own.
+    pub jira: Option<&'a dyn IssueProvider>,
     /// `None` leaves Slack messages unread by this caller. A read is a
     /// `claude -p` call of seconds to a minute, which a prompt hook's budget
     /// can't hold; the resident server and the explicit commands read them.
@@ -75,6 +76,10 @@ fn is_slack(reference: &Reference) -> bool {
     )
 }
 
+fn is_jira(reference: &Reference) -> bool {
+    matches!(reference, Reference::JiraIssue { .. })
+}
+
 /// Whether anything a caller without the bridge would read is due: what the
 /// prompt hook asks before paying for a GitHub token.
 pub fn due_without_bridge(watches: &Watches, now: DateTime<Utc>, floor: TimeDelta) -> bool {
@@ -109,7 +114,8 @@ fn unreadable(
 impl Poller<'_> {
     /// Read every live watch that is due and record what moved. `floor` is
     /// the youngest reading this caller will pay to replace; the schedule in
-    /// `watches_json::read_every` decides the rest.
+    /// `watches_json::read_every` decides the rest. A source at a time, GitHub
+    /// first, each recorded as it lands.
     ///
     /// Takes no lock of its own. Correctness is the store's: `record` runs
     /// inside the data lock and compares against the baseline it finds there,
@@ -117,30 +123,23 @@ impl Poller<'_> {
     /// lock below exists only to save a redundant request, which is why it
     /// belongs to the caller that might be redundant rather than to this.
     pub fn poll(&self, floor: TimeDelta, why: &str) -> Result<Polled, StoreError> {
-        self.poll_then(floor, why, &mut || {})
-    }
-
-    /// `poll`, a source at a time: GitHub, then Jira, then each Slack message
-    /// or channel, each recorded as it lands. `between` runs before every
-    /// read after the first, so the server can push what is recorded rather
-    /// than hold it behind an `acli` or a `claude -p` of a minute or more.
-    pub fn poll_then(
-        &self,
-        floor: TimeDelta,
-        why: &str,
-        between: &mut dyn FnMut(),
-    ) -> Result<Polled, StoreError> {
-        self.read_due(floor, why, &|_| true, None, &mut || {
-            between();
-            true
-        })
+        self.read_due(floor, why, &|_| true, None, &mut || true)
     }
 
     /// `poll`, of `these` only: what `inkling watch` just registered, without
     /// paying for anything else that happens to be due.
     pub fn poll_these(&self, these: &[Reference], why: &str) -> Result<Polled, StoreError> {
         let given = |r: &Reference| these.contains(r);
+        // Somebody asked, so a read that just failed is worth another.
+        let now = self.clock.now();
+        self.store.update(now, |watches| watches.retry(these))?;
         self.read_due(TimeDelta::zero(), why, &given, None, &mut || true)
+    }
+
+    /// The server's Jira worker: every due issue, until `stop`. Like
+    /// `poll_slack`, takes no poll lock.
+    pub fn poll_jira(&self, why: &str, stop: &dyn Fn() -> bool) -> Result<Polled, StoreError> {
+        self.read_due(TimeDelta::zero(), why, &is_jira, None, &mut || !stop())
     }
 
     /// The server's Slack worker: each due Slack watch in turn, until `stop`.
@@ -186,19 +185,20 @@ impl Poller<'_> {
             .partition(|r| matches!(r, Reference::GitHubPullRequest { .. }));
         let mut first = true;
         let mut go_on = || std::mem::take(&mut first) || go_on();
-        for group in [github, jira].into_iter().filter(|g| !g.is_empty()) {
-            if !go_on() {
-                break;
-            }
-            self.read_and_record(&group, &mut polled)?;
+        if !github.is_empty() && go_on() {
+            self.read_and_record(&github, &mut polled)?;
         }
         drop(lock);
-        for reference in slow {
+        // As many issues as are read at once, so one that hangs holds up only
+        // those beside it, and each is stamped close to when it was read.
+        let few = jira.chunks(crate::adapters::jira_acli::CONCURRENCY);
+        for group in few.chain(slow.chunks(1)) {
             if !go_on() {
                 break;
             }
-            if self.claim(&reference, floor)? {
-                self.read_and_record(std::slice::from_ref(&reference), &mut polled)?;
+            let claimed = self.claim(group, floor)?;
+            if !claimed.is_empty() {
+                self.read_and_record(&claimed, &mut polled)?;
             }
         }
         let elapsed = (self.clock.now() - observed_at).num_milliseconds();
@@ -220,16 +220,19 @@ impl Poller<'_> {
         Ok(polled)
     }
 
-    /// Mark a paid read as tried before paying for it, if it is still due: a
-    /// poller arriving mid-read then waits out the floor instead of reading it
-    /// again.
-    fn claim(&self, reference: &Reference, floor: TimeDelta) -> Result<bool, StoreError> {
+    /// Mark slow reads as tried before making them, and return those still
+    /// due: a poller arriving mid-read then waits out the attempt floor
+    /// instead of reading them again.
+    fn claim(
+        &self,
+        references: &[Reference],
+        floor: TimeDelta,
+    ) -> Result<Vec<Reference>, StoreError> {
         let now = self.clock.now();
         self.store.update(now, |watches| {
-            let due = watches.due_now(now, floor).contains(reference);
-            if due {
-                watches.tried(std::slice::from_ref(reference), now);
-            }
+            let mut due = watches.due_now(now, floor);
+            due.retain(|reference| references.contains(reference));
+            watches.tried(&due, now);
             due
         })
     }
@@ -272,20 +275,10 @@ impl Poller<'_> {
     /// to be the cheap one: a single small file read, no lock, no network.
     /// The lock is non-blocking — a caller that finds somebody mid-request
     /// has better things to do than queue for a result it can read a moment
-    /// later.
+    /// later. It is let go before any Jira or Slack read: the claim already
+    /// stops a second one, and a prompt hook mustn't skip its GitHub refresh
+    /// for a minute-long one.
     pub fn poll_if_stale(&self, floor: TimeDelta, why: &str) -> Result<Polled, StoreError> {
-        self.poll_if_stale_then(floor, why, &mut || {})
-    }
-
-    /// `poll_if_stale`, with `poll_then`'s `between`. The lock is let go before
-    /// any Slack read: the claim already stops a second paid read, and a
-    /// prompt hook mustn't skip its GitHub refresh for a minute-long one.
-    pub fn poll_if_stale_then(
-        &self,
-        floor: TimeDelta,
-        why: &str,
-        between: &mut dyn FnMut(),
-    ) -> Result<Polled, StoreError> {
         let now = self.clock.now();
         if self.wanted(&self.store.read(), now, floor).is_empty() {
             tracing::debug!(why, "readings are fresh");
@@ -305,19 +298,17 @@ impl Poller<'_> {
                 ..Polled::default()
             });
         };
-        self.read_due(floor, why, &|_| true, Some(lock), &mut || {
-            between();
-            true
-        })
+        self.read_due(floor, why, &|_| true, Some(lock), &mut || true)
     }
 
     /// What this caller would read now: everything due, less what needs a
-    /// bridge it doesn't have.
+    /// provider it doesn't have.
     fn wanted(&self, watches: &Watches, now: DateTime<Utc>, floor: TimeDelta) -> Vec<Reference> {
         watches
             .due_now(now, floor)
             .into_iter()
             .filter(|r| self.slack.is_some() || !is_slack(r))
+            .filter(|r| self.jira.is_some() || !is_jira(r))
             .collect()
     }
 
@@ -380,8 +371,8 @@ impl Poller<'_> {
                 _ => None,
             })
             .collect();
-        if !keys.is_empty() {
-            match self.jira.read(&keys) {
+        if let Some(jira) = self.jira.filter(|_| !keys.is_empty()) {
+            match jira.read(&keys) {
                 Ok(lookups) => {
                     for (key, status) in lookups {
                         let reference = Reference::JiraIssue { key };
@@ -719,7 +710,7 @@ mod tests {
             Poller {
                 store: &self.store,
                 github: &self.github,
-                jira: &self.jira,
+                jira: Some(&self.jira),
                 slack: Some(&self.slack),
                 clock: &self.clock,
                 recall: None,
@@ -1202,49 +1193,6 @@ mod tests {
     }
 
     #[test]
-    fn github_news_is_recorded_and_pushed_before_the_slack_reads_begin() {
-        // Regression: a red PR sat in memory for a minute or more
-        // while the same poll waited on `claude -p` for a Slack message.
-        use crate::serve::Work;
-        let h = Harness::new("quick-first");
-        h.github.set(&pr(3), State::Open);
-        h.slack.replied(&slack(), &[]);
-        h.watch(&pr(3));
-        h.watch(&slack());
-        h.poll();
-        h.store
-            .update(h.clock.now(), |w| {
-                w.attach(
-                    "test",
-                    crate::adapters::session_socket::SessionAddress::new("/tmp/t", None),
-                    h.clock.now(),
-                )
-            })
-            .unwrap();
-        h.clock
-            .advance(crate::adapters::watches_json::SLACK_READ_FLOOR);
-        h.github.set(&pr(3), State::Merged);
-
-        let sessions = Listening::default();
-        let pushed_before_read = std::cell::Cell::new(None);
-        let spy = Spy {
-            inner: &h.slack,
-            on_read: Box::new(|| pushed_before_read.set(Some(sessions.sent.borrow().len()))),
-        };
-        let tick = crate::push::Tick {
-            poller: Poller {
-                slack: Some(&spy),
-                ..h.poller()
-            },
-            sessions: &sessions,
-            clock: &h.clock,
-        };
-        tick.tick().unwrap();
-
-        assert_eq!(pushed_before_read.get(), Some(1), "merged was pushed first");
-    }
-
-    #[test]
     fn a_slack_read_is_claimed_before_it_is_paid_for() {
         // Regression: `tried_at` was stamped after the read, so a
         // second poller during a minute-long read paid for it again.
@@ -1366,9 +1314,83 @@ mod tests {
         .unwrap();
 
         assert_eq!(polled.sightings.len(), 1, "stopped after the first read");
-        assert_eq!(h.github.calls(), 0, "GitHub is the tick's");
+        assert_eq!(h.github.calls(), 0, "GitHub has a worker of its own");
         let due = h.store.read().due_now(h.clock.now(), TimeDelta::zero());
         assert_eq!(due.len(), 2, "the PR and the unread message: {due:?}");
+    }
+
+    #[test]
+    fn the_jira_and_github_workers_leave_each_other_s_alone() {
+        let h = Harness::new("jira-worker");
+        h.github.set(&pr(3), State::Open);
+        h.jira.set("AI-1", "To Do", Category::New);
+        h.watch(&pr(3));
+        h.watch(&issue("AI-1"));
+        let read = |polled: Polled| -> Vec<Reference> {
+            polled.sightings.into_iter().map(|(r, _)| r).collect()
+        };
+
+        let github = Poller {
+            jira: None,
+            slack: None,
+            ..h.poller()
+        };
+        let worked = github.poll_if_stale(TimeDelta::zero(), "test").unwrap();
+        assert_eq!(read(worked), [pr(3)]);
+        let again = github.poll_if_stale(TimeDelta::zero(), "test").unwrap();
+        assert!(again.skipped, "the issue is due, but not here");
+
+        h.clock.advance(FASTEST_READ);
+        let worked = h.poller().poll_jira("test", &|| false).unwrap();
+        assert_eq!(read(worked), [issue("AI-1")]);
+    }
+
+    #[test]
+    fn an_issue_that_could_not_be_read_is_not_retried_at_once() {
+        // Every tick wakes the worker, so a hung `acli` ran back to back.
+        let h = Harness::new("jira-retry");
+        h.watch(&issue("AI-1"));
+        let work = || h.poller().poll_jira("test", &|| false).unwrap();
+        assert_eq!(work().failures.len(), 1, "nothing scripted: a failed read");
+        h.clock.advance(TimeDelta::seconds(15));
+        assert!(work().skipped);
+        let asked = h.poller().poll_these(&[issue("AI-1")], "test").unwrap();
+        assert_eq!(asked.failures.len(), 1, "`inkling watch` says why");
+        h.clock.advance(TimeDelta::seconds(30));
+        assert!(!work().skipped);
+    }
+
+    #[test]
+    fn issues_are_claimed_and_recorded_a_few_at_a_time() {
+        // One batch of everything due: `inkling events` read it all again
+        // beside the server, a hung issue held back every other, and a stop
+        // waited for the lot.
+        let h = Harness::new("jira-few");
+        let keys: Vec<String> = (1..=6).map(|n| format!("AI-{n}")).collect();
+        for key in &keys {
+            h.jira.set(key, "To Do", Category::New);
+            h.watch(&issue(key));
+        }
+        let seen = RefCell::new(Vec::new());
+        let jira = IssueSpy {
+            inner: &h.jira,
+            on_read: Box::new(|| {
+                let store = h.store.read();
+                let recorded = store.watches.values().filter(|w| w.seen.is_some()).count();
+                let due = store.due_now(h.clock.now(), TimeDelta::zero()).len();
+                seen.borrow_mut().push((recorded, due));
+            }),
+        };
+        let poller = Poller {
+            jira: Some(&jira),
+            ..h.poller()
+        };
+        poller.poll_jira("test", &|| false).unwrap();
+        assert_eq!(*seen.borrow(), [(0, 2), (4, 0)]);
+
+        h.clock.advance(FASTEST_READ);
+        let stopped = poller.poll_jira("test", &|| true).unwrap();
+        assert_eq!(stopped.sightings.len(), 4, "only what had begun");
     }
 
     #[test]
@@ -1431,7 +1453,7 @@ mod tests {
             }),
         };
         let polled = Poller {
-            jira: &jira,
+            jira: Some(&jira),
             ..h.poller()
         }
         .poll(TimeDelta::zero(), "test")
@@ -1456,7 +1478,7 @@ mod tests {
             on_read: Box::new(|| recorded.set(h.store.read().events.len())),
         };
         Poller {
-            jira: &jira,
+            jira: Some(&jira),
             ..h.poller()
         }
         .poll(TimeDelta::zero(), "test")
@@ -1491,7 +1513,7 @@ mod tests {
         let newer = r#"{"version": 999, "watches": {"x": {"reference": {"kind": "pigeon"}}}}"#;
         std::fs::write(h.store.path(), newer).unwrap();
         let tick = crate::push::Tick {
-            poller: h.poller(),
+            store: &h.store,
             sessions: &Listening::default(),
             clock: &h.clock,
         };
@@ -1640,7 +1662,7 @@ mod tests {
                 Poller {
                     store: &self.h.store,
                     github: &self.h.github,
-                    jira: &self.h.jira,
+                    jira: Some(&self.h.jira),
                     slack: Some(&self.slack),
                     clock: &self.h.clock,
                     recall: None,

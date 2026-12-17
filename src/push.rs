@@ -25,13 +25,12 @@
 //! what the session does about it is the session's business.
 
 use crate::adapters::session_socket::{DeliverError, SessionAddress, Written};
-use crate::adapters::watches_json::Watches;
+use crate::adapters::watches_json::{WatchStore, Watches};
 use crate::domain::model::{Reference, State};
 use crate::domain::wait::CheckState;
 use crate::domain::watch::{Axis, Event, addressed, listed};
 use crate::ports::{Clock, StoreError};
 use crate::serve::{Beat, Pulse, Ticked, Work};
-use crate::watch::Poller;
 use chrono::{DateTime, TimeDelta, Utc};
 
 /// What one transition says when it arrives in a session.
@@ -571,10 +570,12 @@ pub fn should_serve(watches: &Watches, now: DateTime<Utc>) -> bool {
         .any(|(subscriber, _, _)| watches.has_live_watch(subscriber, now))
 }
 
-/// What inkling's resident server does each time round: look upstream, tell
-/// whoever is listening, and say whether it is still needed.
+/// What inkling's resident server does each time round: tell whoever is
+/// listening what the workers beside it have read, and say whether it is still
+/// needed. It reads nothing upstream itself, so no source can hold up news
+/// from another.
 pub struct Tick<'a> {
-    pub poller: Poller<'a>,
+    pub store: &'a WatchStore,
     pub sessions: &'a dyn Sessions,
     pub clock: &'a dyn Clock,
 }
@@ -598,24 +599,9 @@ impl Work for Tick<'_> {
 impl Tick<'_> {
     fn beat(&self) -> Result<Beat, StoreError> {
         let started = self.clock.now();
-        // The schedule alone decides: a watch a prompt hook just read is not
-        // due again, so there is no refresh window to keep.
-        // What is recorded goes out between reads, before a slower one starts.
-        let mut early = Ok(());
-        let polled = self
-            .poller
-            .poll_if_stale_then(TimeDelta::zero(), "serve", &mut || {
-                if early.is_ok() {
-                    early = self.deliver().map(|_| ());
-                }
-            })?;
-        early?;
         let (beat, outcomes, attached) = self.deliver()?;
 
         tracing::debug!(
-            polled = !polled.skipped,
-            watched = polled.watched,
-            transitions = polled.events.len(),
             attached,
             probed = outcomes.iter().filter(|o| o.probed).count(),
             written = outcomes.iter().map(|o| o.written).sum::<usize>(),
@@ -634,12 +620,12 @@ impl Tick<'_> {
         // Delivery happens between the two store operations rather than
         // inside one: a connect is bounded in seconds, and the data lock is
         // what every prompt hook waits on.
-        let watches = self.poller.store.read();
+        let watches = self.store.read();
         let attached = watches.attached().len();
         let outcomes = round(self.sessions, &watches, self.clock);
 
         let now = self.clock.now();
-        let beat = self.poller.store.update(now, |file| {
+        let beat = self.store.update(now, |file| {
             for outcome in &outcomes {
                 outcome.apply(file, now);
             }
