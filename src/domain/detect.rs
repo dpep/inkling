@@ -2,7 +2,7 @@
 //!
 //! The hard half — pulling URLs out of prose and parsing them into parts — is
 //! `iriq`'s. What is left is a structural match on the path shape, which is
-//! why repo roots, `/issues/7`, and `/commit/<sha>` need no rejection rules:
+//! why repo roots, `/issues/new`, and `/commit/<sha>` need no rejection rules:
 //! they simply don't match.
 
 use crate::domain::model::{Reference, State};
@@ -615,16 +615,11 @@ fn fresh(command: &str, output: &str, why: Why, hosts: &[String]) -> Vec<Referen
     new
 }
 
-/// The words after `verb` where the shell runs it as a command, rather than
+/// The words after `verb` each time the shell runs it as a command, rather than
 /// quoting it inside one, to where that command ends: in command position, as
 /// `shell` defines it. A hook payload or commit message that mentions `gh pr
-/// view <url>` is not a command about that pull request. `None` too where its
-/// words can't be told apart.
-fn run(command: &str, verb: &str) -> Option<Vec<Word>> {
-    runs(command, verb).next()
-}
-
-/// `run`, for every time the line runs it.
+/// view <url>` is not a command about that pull request. Nor is one whose words
+/// can't be told apart.
 pub(crate) fn runs(command: &str, verb: &str) -> impl Iterator<Item = Vec<Word>> {
     let verb: Vec<&str> = verb.split(' ').collect();
     shell::commands(command)
@@ -951,7 +946,7 @@ fn value_of<'a>(words: &'a [Word], flags: &[&str]) -> Option<&'a str> {
 pub fn changes_branch(command: &str) -> bool {
     ["git checkout", "git switch", "gh pr checkout"]
         .iter()
-        .any(|verb| run(command, verb).is_some())
+        .any(|verb| runs(command, verb).next().is_some())
 }
 
 /// What `gh pr` takes as a pull request: a URL, a number, or a head branch.

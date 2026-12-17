@@ -91,7 +91,7 @@ impl Common {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Block until pull requests move.
+    /// Block until pull requests, or GitHub issues, move.
     ///
     /// By default that means any change at all — the next step, whatever it
     /// turns out to be. Name a condition with --until to wait for something
@@ -102,7 +102,7 @@ enum Command {
     /// change), 4 on timeout, and 5 when a reference can't be read. Composes
     /// with the shell: `inkling wait --until merged 42 && deploy`.
     Wait {
-        /// Pull requests to wait on — a URL, `owner/repo#12`, or a shorter
+        /// What to wait on — a pull request or issue's URL, `owner/repo#12`, or a shorter
         /// form matching something already watched. Several means all of them
         /// must satisfy the condition, or any one of them move for `changed`.
         targets: Vec<String>,
@@ -110,6 +110,7 @@ enum Command {
         /// move in any direction. `done` is either terminal state, merged or
         /// closed; `checks` is CI finishing, green or red. Or a state to
         /// reach at least, in order: `draft`, `open`, `approved`, `merged`.
+        /// An issue has no checks and is never approved or merged.
         #[arg(long, short, default_value = "changed", value_parser = parse_until)]
         until: inkling::domain::wait::Until,
         /// Give up after this long, e.g. 90s, 30m, 2h.
@@ -1363,10 +1364,12 @@ fn wait_targets(
     let (channels, references) = classify(targets, hosts, known)?;
     if let Some(word) = channels.first() {
         if word.starts_with('#') || slack_claude::looks_like_channel_id(word) {
-            return Err(format!("{word}: wait takes pull requests, not channels"));
+            return Err(format!(
+                "{word}: wait takes pull requests and GitHub issues, not channels"
+            ));
         }
         return Err(format!(
-            "{word}: not a pull request — wait takes a URL, owner/repo#12, \
+            "{word}: not a pull request or GitHub issue — wait takes a URL, owner/repo#12, \
              or a shorter form matching something watched"
         ));
     }
@@ -1375,12 +1378,12 @@ fn wait_targets(
         Reference::GitHub { .. } => None,
         Reference::SlackChannel { .. } => Some((
             0,
-            format!("{reference}: wait takes pull requests, not channels"),
+            format!("{reference}: wait takes pull requests and GitHub issues, not channels"),
         )),
         Reference::SlackMessage { .. } => Some((
             1,
             format!(
-                "{reference}: wait takes pull requests — for a Slack message use \
+                "{reference}: wait takes pull requests and GitHub issues — for a Slack message use \
                  `inkling watch` and `inkling events`"
             ),
         )),
@@ -1389,7 +1392,7 @@ fn wait_targets(
         Reference::JiraIssue { .. } => Some((
             2,
             format!(
-                "{reference}: wait takes pull requests — for a Jira issue use \
+                "{reference}: wait takes pull requests and GitHub issues — for a Jira issue use \
                  `inkling watch {reference}` and `inkling events`"
             ),
         )),

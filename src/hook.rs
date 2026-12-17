@@ -263,16 +263,13 @@ fn unmutes_at_start(source: &str) -> bool {
 /// What a prompt owes the session, worded and grouped as a push is, so news
 /// reads the same whichever way it arrived. `None` when nothing is owed: this
 /// runs on every prompt, and the common case must add nothing to it.
-///
-/// What the session did itself is no news to it, here or pushed. A comment is
-/// told: it is known only by its account, so it may be the person's.
 fn news(due: &[inkling::domain::watch::Event], reader: &str) -> Option<String> {
-    use inkling::domain::watch::Axis;
+    use inkling::push::{Reach, digest, reach};
     let due: Vec<_> = due
         .iter()
-        .filter(|event| event.axis == Axis::Comments || !event.receipt_for.contains(reader))
+        .filter(|event| reach(event, reader) >= Reach::Prompt)
         .collect();
-    (!due.is_empty()).then(|| inkling::push::digest(&due))
+    (!due.is_empty()).then(|| digest(&due))
 }
 
 /// How long the `post-tool` hook will wait on GitHub to say which pull
