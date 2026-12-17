@@ -2375,6 +2375,79 @@ mod tests {
         assert!(store.update(now(), |_| ()).is_err());
     }
 
+    #[test]
+    fn stored_kinds_keep_their_names() {
+        // Every store already on disk spells them this way.
+        fn pinned<T>(value: T, json: &str)
+        where
+            T: serde::Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug,
+        {
+            assert_eq!(serde_json::to_string(&value).unwrap(), json);
+            assert_eq!(serde_json::from_str::<T>(json).unwrap(), value);
+        }
+
+        pinned(
+            Reference::GitHubPullRequest {
+                host: "github.com".into(),
+                owner: "o".into(),
+                repo: "r".into(),
+                number: 7,
+            },
+            r#"{"GitHubPullRequest":{"host":"github.com","owner":"o","repo":"r","number":7}}"#,
+        );
+        pinned(
+            Reference::JiraIssue { key: "AI-1".into() },
+            r#"{"JiraIssue":{"key":"AI-1"}}"#,
+        );
+        pinned(
+            Reference::SlackMessage {
+                channel: "C1".into(),
+                ts: "1.2".into(),
+                thread: None,
+            },
+            r#"{"SlackMessage":{"channel":"C1","ts":"1.2","thread":null}}"#,
+        );
+        pinned(
+            Reference::SlackChannel {
+                channel: "C1".into(),
+                name: None,
+            },
+            r#"{"SlackChannel":{"channel":"C1","name":null}}"#,
+        );
+
+        pinned(
+            Standing::PullRequest {
+                state: State::Open,
+                checks: Some(CheckState::Pending),
+                comments: None,
+            },
+            r#"{"kind":"pull_request","state":"open","checks":"pending"}"#,
+        );
+        pinned(
+            Standing::Issue {
+                status: "In Review".into(),
+                category: Category::Indeterminate,
+            },
+            r#"{"kind":"issue","status":"In Review","category":"indeterminate"}"#,
+        );
+        pinned(
+            Standing::Message {
+                reactions: Default::default(),
+                replies: Default::default(),
+            },
+            r#"{"kind":"message","reactions":{},"replies":{}}"#,
+        );
+        pinned(
+            Standing::Channel {
+                count: 0,
+                newest: None,
+                arrived: Default::default(),
+                more: false,
+            },
+            r#"{"kind":"channel","count":0,"newest":null,"arrived":{},"more":false}"#,
+        );
+    }
+
     /// A tripwire rather than a test: it stops compiling when a stored type
     /// gains a field or a variant. When it does, bump `VERSION`, then the
     /// pattern. (`SessionAddress` keeps its fields private; it changes rarely.)
