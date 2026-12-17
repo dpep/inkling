@@ -59,16 +59,10 @@ struct Common {
     /// More detail; repeat for more (-vv).
     #[arg(long, short, global = true, action = clap::ArgAction::Count)]
     verbose: u8,
-    /// Structured logs, for a collector rather than a person.
-    #[arg(long, global = true)]
-    log_json: bool,
-    /// Where daily log files go. Defaults to $XDG_STATE_HOME/inkling/logs;
-    /// "off" disables file logging.
+    /// Where daily log files go, kept for 30 days. Defaults to
+    /// $XDG_STATE_HOME/inkling/logs; "off" disables file logging.
     #[arg(long, global = true)]
     log_dir: Option<String>,
-    /// Delete log files older than this many days.
-    #[arg(long, global = true, default_value_t = 14)]
-    log_keep_days: usize,
 }
 
 impl Common {
@@ -396,16 +390,10 @@ fn main() {
     // Sweep first: max_log_files only prunes on rotation, so a job that
     // stopped running would otherwise keep its files forever.
     if let Some(dir) = &directory {
-        let _ = obs::prune(dir, cli.common.log_keep_days);
+        let _ = obs::prune(dir, obs::KEEP_DAYS);
     }
     let _logging = obs::init(&obs::Options {
-        format: if cli.common.log_json {
-            obs::Format::Json
-        } else {
-            obs::Format::Text
-        },
         directory,
-        keep_days: cli.common.log_keep_days,
         verbosity: cli.common.verbose,
         // A command's output is printed on stdout; the terminal layer would
         // otherwise say everything twice.
