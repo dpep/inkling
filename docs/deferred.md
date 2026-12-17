@@ -195,6 +195,3 @@ Each was raised in review and judged not worth its cost yet.
 - **A structured `by` on `Event`.** Who caused a transition lives in the `to`
   text (`merged by @dpep`). Splitting it out changes event wording and the
   store, so it belongs with the next change to event wording, not on its own.
-- **Moving the hook out of `main.rs` into `src/hook.rs`.** A pure move with no
-  behaviour change, and it conflicts with every fix in flight on the hook. Do
-  it in a quiet window, as its own commit.
