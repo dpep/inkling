@@ -56,9 +56,6 @@ pub enum RefError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RefStatus {
     pub state: State,
-    /// Who opened it. Display only — worth showing because the person who
-    /// posted the link often isn't the person who wrote the code.
-    pub author: String,
     /// Display only. A bare `owner/repo#12` says nothing about what it is.
     pub title: String,
     /// Where CI stands, or `None` when the repository runs none.
@@ -81,7 +78,6 @@ impl RefStatus {
     pub fn new(state: State) -> Self {
         Self {
             state,
-            author: String::new(),
             title: String::new(),
             checks: None,
             failing: None,

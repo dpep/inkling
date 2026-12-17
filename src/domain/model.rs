@@ -7,7 +7,7 @@ use std::str::FromStr;
 
 /// A Slack emoji name, normalized. Slack reports reactions without colons but
 /// humans write them with, and casing varies; comparing raw strings would let
-/// `:LGTM:` and `lgtm` read as different signals.
+/// `:LGTM:` and `lgtm` read as different emoji.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct ReactionName(String);
 
@@ -129,12 +129,10 @@ impl fmt::Display for Reference {
 
 /// How far along the lifecycle something is.
 ///
-/// The declaration order *is* the ordering, and the ordering is the whole
-/// mechanism: aggregating a message's references takes the minimum, and the
-/// signal drawn is the one for that state. `Closed` sits lowest because a
-/// closed PR is going nowhere — which is what lets a message holding one
-/// approved and one closed PR say nothing at all, rather than claiming the
-/// approval and ignoring the corpse.
+/// The declaration order *is* the ordering: a wait on several pull requests
+/// is as far along as the lowest of them. `Closed` sits lowest because a
+/// closed PR is going nowhere, so one approved and one closed never read as
+/// approved.
 ///
 /// There is no transition graph. GitHub is the authority on what state a PR
 /// is in; nothing here could meaningfully disbelieve it.
@@ -150,9 +148,7 @@ pub enum State {
 
 impl State {
     /// Nothing follows a terminal state, so a reference in one never needs
-    /// checking again. This is a correctness property — it decides when to
-    /// stop polling — and is deliberately separate from whether config draws
-    /// a signal for the state.
+    /// checking again: it decides when to stop polling.
     pub fn is_terminal(self) -> bool {
         matches!(self, State::Merged | State::Closed)
     }
@@ -212,8 +208,7 @@ mod tests {
 
     #[test]
     fn closed_ranks_below_every_live_state() {
-        // A message holding one approved and one closed PR aggregates to
-        // Closed, which draws nothing — the point of putting it lowest.
+        // One approved and one closed PR aggregate to Closed.
         for state in [State::Draft, State::Open, State::Approved, State::Merged] {
             assert!(State::Closed < state, "Closed should rank below {state}");
         }
@@ -226,7 +221,7 @@ mod tests {
     }
 
     #[test]
-    fn state_names_round_trip_through_config_keys() {
+    fn state_names_round_trip() {
         for state in State::ALL {
             assert_eq!(state.as_str().parse(), Ok(state));
         }

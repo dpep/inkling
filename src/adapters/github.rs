@@ -216,7 +216,7 @@ fn build_query(references: &[Reference]) -> String {
             continue;
         };
         query.push_str(&format!(
-            r#" r{i}: repository(owner: {}, name: {}) {{ pullRequest(number: {number}) {{ isDraft state reviewDecision mergedAt mergedBy {{ __typename login }} title headRefName headRepository {{ nameWithOwner }} author {{ login ... on User {{ name }} }} latestReviews(first: 20) {{ nodes {{ state author {{ __typename login }} }} }} comments(last: {PAGE}) {{ totalCount nodes {{ id createdAt author {{ __typename login }} }} }} reviews(last: {PAGE}) {{ totalCount nodes {{ id state submittedAt body author {{ __typename login }} comments {{ totalCount }} }} }} timelineItems(last: 1, itemTypes: [READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT]) {{ nodes {{ ... on ReadyForReviewEvent {{ createdAt actor {{ __typename login }} }} ... on ConvertToDraftEvent {{ createdAt actor {{ __typename login }} }} }} }} commits(last: 1) {{ nodes {{ commit {{ statusCheckRollup {{ state contexts(first: 100) {{ totalCount nodes {{ __typename ... on CheckRun {{ name conclusion databaseId checkSuite {{ app {{ slug }} workflowRun {{ event workflow {{ name }} }} }} }} ... on StatusContext {{ context state }} }} }} }} }} }} }} }} }}"#,
+            r#" r{i}: repository(owner: {}, name: {}) {{ pullRequest(number: {number}) {{ isDraft state reviewDecision mergedAt mergedBy {{ __typename login }} title headRefName headRepository {{ nameWithOwner }} latestReviews(first: 20) {{ nodes {{ state author {{ __typename login }} }} }} comments(last: {PAGE}) {{ totalCount nodes {{ id createdAt author {{ __typename login }} }} }} reviews(last: {PAGE}) {{ totalCount nodes {{ id state submittedAt body author {{ __typename login }} comments {{ totalCount }} }} }} timelineItems(last: 1, itemTypes: [READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT]) {{ nodes {{ ... on ReadyForReviewEvent {{ createdAt actor {{ __typename login }} }} ... on ConvertToDraftEvent {{ createdAt actor {{ __typename login }} }} }} }} commits(last: 1) {{ nodes {{ commit {{ statusCheckRollup {{ state contexts(first: 100) {{ totalCount nodes {{ __typename ... on CheckRun {{ name conclusion databaseId checkSuite {{ app {{ slug }} workflowRun {{ event workflow {{ name }} }} }} }} ... on StatusContext {{ context state }} }} }} }} }} }} }} }} }}"#,
             quote(owner),
             quote(repo),
         ));
@@ -306,7 +306,6 @@ fn interpret(references: &[Reference], response: &Response) -> Vec<Lookup> {
                 Some(Some(repository)) => match &repository.pull_request {
                     Some(pr) => Ok(RefStatus {
                         state: pr.state(),
-                        author: pr.author.as_ref().map(Author::display).unwrap_or_default(),
                         title: pr.title.clone(),
                         checks: pr
                             .checks()
@@ -452,8 +451,6 @@ struct PullRequest {
     merged_by: Option<Reviewer>,
     #[serde(default, rename = "mergedAt")]
     merged_at: Option<DateTime<Utc>>,
-    #[serde(default)]
-    author: Option<Author>,
     #[serde(default)]
     title: String,
     #[serde(default, rename = "headRefName")]
@@ -809,25 +806,6 @@ struct App {
     slug: String,
 }
 
-#[derive(Debug, Deserialize)]
-struct Author {
-    #[serde(default)]
-    login: String,
-    /// Real name, when the account has one and is a User (bots don't).
-    #[serde(default)]
-    name: Option<String>,
-}
-
-impl Author {
-    /// Prefer the human name; a login is a fallback, not an identity.
-    fn display(&self) -> String {
-        match self.name.as_deref() {
-            Some(name) if !name.trim().is_empty() => name.to_string(),
-            _ => self.login.clone(),
-        }
-    }
-}
-
 impl PullRequest {
     /// The head commit's rollup, or `None` if the commit has no check suite.
     fn rollup(&self) -> Option<&Rollup> {
@@ -980,7 +958,7 @@ impl PullRequest {
             "CLOSED" => State::Closed,
             _ if self.is_draft => State::Draft,
             // CHANGES_REQUESTED and REVIEW_REQUIRED both read as Open: the PR
-            // is live and unapproved, and Inkling draws nothing for either.
+            // is live and unapproved.
             _ if self.review_decision.as_deref() == Some("APPROVED") => State::Approved,
             _ => State::Open,
         }
@@ -1052,8 +1030,8 @@ mod tests {
 
     #[test]
     fn changes_requested_reads_as_open() {
-        // Live and unapproved. Inkling draws nothing either way, and a
-        // separate state would need retraction to be honest.
+        // Live and unapproved; a separate state would need retraction to be
+        // honest.
         let json = r#"{"data":{"r0":{"pullRequest":{"isDraft":false,"state":"OPEN","reviewDecision":"CHANGES_REQUESTED"}}}}"#;
         assert_eq!(
             interpret(&[pr("x", 1)], &parse(json))[0]
@@ -1098,26 +1076,6 @@ mod tests {
         assert_eq!(states[0].1.as_ref().map(|s| s.state), Ok(State::Merged));
         assert_eq!(states[1].1, Err(RefError::NotFound));
         assert_eq!(states[2].1.as_ref().map(|s| s.state), Ok(State::Open));
-    }
-
-    #[test]
-    fn the_pull_request_author_comes_back_with_the_state() {
-        let json = r#"{"data":{"r0":{"pullRequest":{"isDraft":false,"state":"OPEN",
-            "reviewDecision":null,"author":{"login":"dpep","name":"Daniel Pepper"}}}}}"#;
-        let status = interpret(&[pr("x", 1)], &parse(json))[0].1.clone().unwrap();
-        assert_eq!(status.author, "Daniel Pepper", "a name beats a login");
-
-        // Bots and name-less accounts still identify as something.
-        let bare = r#"{"data":{"r0":{"pullRequest":{"isDraft":false,"state":"OPEN",
-            "reviewDecision":null,"author":{"login":"dependabot"}}}}}"#;
-        let status = interpret(&[pr("x", 1)], &parse(bare))[0].1.clone().unwrap();
-        assert_eq!(status.author, "dependabot");
-
-        // A deleted account reports no author; that isn't a failure.
-        let anon = r#"{"data":{"r0":{"pullRequest":{"isDraft":false,"state":"OPEN",
-            "reviewDecision":null,"author":null}}}}"#;
-        let status = interpret(&[pr("x", 1)], &parse(anon))[0].1.clone().unwrap();
-        assert!(status.author.is_empty());
     }
 
     #[test]

@@ -656,15 +656,6 @@ impl Watches {
             .collect()
     }
 
-    /// What is still worth asking about.
-    pub fn active(&self, now: DateTime<Utc>) -> Vec<Reference> {
-        self.watches
-            .values()
-            .filter(|watch| watch.deadline > now && !self.paused(watch))
-            .map(|watch| watch.reference.clone())
-            .collect()
-    }
-
     /// Whether any watch is due a reading, i.e. whether the next reader should
     /// pay for a poll before answering. `floor` is the youngest reading the
     /// caller will pay to replace; the schedule decides the rest.
@@ -1582,7 +1573,7 @@ mod tests {
     fn an_expired_watch_stops_being_polled_and_is_collected() {
         let mut watches = Watches::default();
         watches.watch(&pr(3), "s-1", at("2026-09-20T11:59:00Z"), now());
-        assert!(watches.active(now()).is_empty(), "past its deadline");
+        assert!(!watches.due(now(), TimeDelta::zero()), "past its deadline");
 
         watches.collect_garbage(now(), RETENTION);
         assert!(watches.watches.is_empty());
@@ -1654,7 +1645,7 @@ mod tests {
         let mut watches = watched_by(&["a", "b"], State::Open);
         assert_eq!(watches.unwatch(&pr(3), "a"), Unwatched::StillWatched);
         assert_eq!(
-            watches.active(now()).len(),
+            watches.watches.len(),
             1,
             "one poll still serves whoever is left"
         );
@@ -1664,7 +1655,7 @@ mod tests {
         assert_eq!(watches.take("b", now()).len(), 1);
 
         assert_eq!(watches.unwatch(&pr(3), "b"), Unwatched::Removed);
-        assert!(watches.active(now()).is_empty());
+        assert!(watches.watches.is_empty());
         assert_eq!(
             watches.unwatch(&pr(3), "b"),
             Unwatched::Absent,
@@ -2624,9 +2615,7 @@ mod tests {
     }
 
     fn is_live(watches: &Watches, at: DateTime<Utc>) -> bool {
-        watches.due_now(at, TimeDelta::zero()) == [pr(3)]
-            && watches.active(at) == [pr(3)]
-            && watches.next_read().is_some()
+        watches.due_now(at, TimeDelta::zero()) == [pr(3)] && watches.next_read().is_some()
     }
 
     #[test]
@@ -2641,7 +2630,6 @@ mod tests {
             watches.due_now(later, TimeDelta::zero()).is_empty(),
             "not read"
         );
-        assert!(watches.active(later).is_empty());
         assert_eq!(watches.next_read(), None, "nothing to wake a server for");
         assert_eq!(watches.watches.len(), 1, "paused, not cancelled");
     }

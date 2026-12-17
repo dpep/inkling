@@ -172,7 +172,6 @@ impl Waits {
                         title,
                     } => Ok(RefStatus {
                         state: *state,
-                        author: String::new(),
                         title: title.clone(),
                         checks: *checks,
                         // Not persisted: a wait reports that checks went red,
