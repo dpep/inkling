@@ -471,7 +471,7 @@ inkling status              # watches, the server, who's subscribed, credentials
 inkling logs -f             # -n, -g (a substring, not a regex), --path
 ```
 
-Output is local time; log files are UTC. `TZ` is respected, and
+Logs are kept for 30 days. Output is local time; log files are UTC. `TZ` is respected, and
 [tztr](https://github.com/dpep/tztr) converts the logs:
 
 ```sh

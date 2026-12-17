@@ -17,34 +17,17 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{EnvFilter, Layer, fmt};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Format {
-    Text,
-    Json,
-}
+/// How many daily log files to keep: a month, so what is rarely used shows.
+pub const KEEP_DAYS: usize = 30;
 
+#[derive(Default)]
 pub struct Options {
-    pub format: Format,
     /// Where daily log files go. `None` means terminal only.
     pub directory: Option<PathBuf>,
-    /// How many daily files to keep. Older ones are deleted.
-    pub keep_days: usize,
     /// -v, -vv: raises the level for both sinks.
     pub verbosity: u8,
     /// Suppress the terminal sink; the file still gets everything.
     pub quiet: bool,
-}
-
-impl Default for Options {
-    fn default() -> Self {
-        Self {
-            format: Format::Text,
-            directory: None,
-            keep_days: 14,
-            verbosity: 0,
-            quiet: false,
-        }
-    }
 }
 
 /// Holds the background writer open. Dropping it flushes; losing it early
@@ -82,7 +65,7 @@ pub fn init(options: &Options) -> Logging {
             .filename_prefix("inkling")
             .filename_suffix("log")
             // Rotation alone still grows forever; this is what bounds it.
-            .max_log_files(options.keep_days)
+            .max_log_files(KEEP_DAYS)
             .build(dir)
             .map_err(|e| eprintln!("inkling: cannot open log file: {e}"))
             .ok()?;
@@ -90,20 +73,12 @@ pub fn init(options: &Options) -> Logging {
         let (writer, worker) = tracing_appender::non_blocking(appender);
         guard = Some(worker);
 
-        // The file always gets full structure regardless of the terminal
-        // format — it exists to be read by a debugger, not a person skimming.
-        Some(match options.format {
-            Format::Json => fmt::layer()
-                .json()
-                .with_writer(writer)
-                .with_filter(filter())
-                .boxed(),
-            Format::Text => fmt::layer()
+        Some(
+            fmt::layer()
                 .with_ansi(false)
                 .with_writer(writer)
-                .with_filter(filter())
-                .boxed(),
-        })
+                .with_filter(filter()),
+        )
     });
 
     tracing_subscriber::registry()
@@ -218,12 +193,11 @@ fn chronological(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// The RFC 3339 stamp `tracing` writes at the head of a text-format line.
+/// The RFC 3339 stamp `tracing` writes at the head of a line.
 ///
 /// A shape check rather than a parse: sorting only needs the field to be
-/// comparable, and RFC 3339 in UTC compares correctly as text. JSON-format
-/// lines carry theirs inside the object and so have none here, which leaves
-/// them in file order.
+/// comparable, and RFC 3339 in UTC compares correctly as text. A line without
+/// one stays in file order.
 fn stamp(line: &str) -> Option<&str> {
     let candidate = line.split_whitespace().next()?;
     let bytes = candidate.as_bytes();
@@ -235,7 +209,7 @@ fn stamp(line: &str) -> Option<&str> {
 ///
 /// Only the two newest files are opened: the suffix is a date, so a 24-hour
 /// window never spans more than two of them, and a window is not a reason to
-/// read a fortnight.
+/// read a month.
 pub fn since(directory: &Path, from: &str) -> Vec<String> {
     let mut files = log_files(directory);
     let recent = files.split_off(files.len().saturating_sub(2));

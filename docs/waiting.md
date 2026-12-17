@@ -342,8 +342,7 @@ What each field is there to answer:
   how often GitHub blips. Both are meant to be rare; neither being rare is
   its own finding.
 
-Read them with `inkling logs -g "wait finished"`, or `--log-json` for a
-collector.
+Read them with `inkling logs -g "wait finished"`.
 
 ## What would tell us this is wrong
 

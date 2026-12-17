@@ -14,6 +14,12 @@ let a running `inkling wait` finish before waiting on an issue: an older one pol
   number used to be reported as `watched → gone`.
 - `inkling events --json` rows carry `issue`, true for a GitHub issue.
 
+### Changed
+
+- **Logs are kept for 30 days**, not 14.
+- **`--log-json` and `--log-keep-days` are gone.** Drop them if a script passes them: they are now an
+  unknown option. `--log-dir` stays.
+
 ### Fixed
 
 - **A watch that can't be read is tried less and less often.** A Jira key that doesn't resolve cost

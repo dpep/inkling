@@ -33,8 +33,7 @@ been read on this one too since 2026-12-16, while testing Inkling on itself.
 
 **Revisit when** the per-command `ran` log line (and the `slack=`/`jira=`
 counts on each `polled watches`) show no use on any machine that runs Inkling,
-in two looks a month apart. Logs are kept 14 days, so one look can't cover a
-month.
+in two looks a month apart. Logs are kept 30 days, so the two cover both months.
 
 ## Tuning how often a watch is read
 
