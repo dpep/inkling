@@ -501,20 +501,27 @@ fn created(command: &str, output: &str, hosts: &[String]) -> Option<Reference> {
 /// view <url>` is not a command about that pull request. `None` too where its
 /// words can't be told apart.
 pub(crate) fn run(command: &str, verb: &str) -> Option<Vec<Word>> {
+    runs(command, verb).next()
+}
+
+/// `run`, for every time the line runs it.
+fn runs(command: &str, verb: &str) -> impl Iterator<Item = Vec<Word>> {
     let verb: Vec<&str> = verb.split(' ').collect();
-    shell::commands(command).into_iter().find_map(|text| {
-        let words = shell::words(&text)?;
-        let words = shell::unwrapped(&words);
-        let named = words.len() >= verb.len()
-            && words.iter().zip(&verb).enumerate().all(|(i, (word, v))| {
-                let word = word.literal();
-                match i {
-                    0 => word.map(shell::command_name) == Some(v),
-                    _ => word == Some(v),
-                }
-            });
-        named.then(|| words[verb.len()..].to_vec())
-    })
+    shell::commands(command)
+        .into_iter()
+        .filter_map(move |text| {
+            let words = shell::words(&text)?;
+            let words = shell::unwrapped(&words);
+            let named = words.len() >= verb.len()
+                && words.iter().zip(&verb).enumerate().all(|(i, (word, v))| {
+                    let word = word.literal();
+                    match i {
+                        0 => word.map(shell::command_name) == Some(v),
+                        _ => word == Some(v),
+                    }
+                });
+            named.then(|| words[verb.len()..].to_vec())
+        })
 }
 
 /// What a pull request command's arguments, `words`, link, past every body,
@@ -681,10 +688,10 @@ pub fn acted(
     let mut found = Vec::new();
     let mut current = Some(current_branch);
     let mut branch: Option<String> = None;
-    for step in &MOVES {
-        let Some(words) = run(command, step.verb) else {
-            continue;
-        };
+    let moves = MOVES
+        .iter()
+        .flat_map(|step| runs(command, step.verb).map(move |words| (step, words)));
+    for (step, words) in moves {
         let (mut flags, mut positional, mut repo) = (Vec::new(), Vec::new(), None);
         // A pull request or repository only the shell knows names nothing.
         let mut unknown = false;
@@ -743,10 +750,13 @@ pub fn acted(
             to: to.to_string(),
         });
     }
-    if let Some(words) = run(command, TRANSITION)
-        && let Some(to) = value_of(&words, &["--status", "-s"])
-        && let Some(keys) = value_of(&words, &["--key", "-k"])
-    {
+    for words in runs(command, TRANSITION) {
+        let (Some(to), Some(keys)) = (
+            value_of(&words, &["--status", "-s"]),
+            value_of(&words, &["--key", "-k"]),
+        ) else {
+            continue;
+        };
         for key in keys.split(',').filter_map(|key| parse_jira(key.trim())) {
             found.push(Receipt::Moved {
                 named: Named::Reference(key),
@@ -1888,6 +1898,20 @@ mod acted_tests {
             ("gh pr review 3 --approve", vec![number(3, None)]),
             ("gh pr review -r 3 -b 'needs a test'", vec![number(3, None)]),
             ("cd x && gh pr merge 3", vec![number(3, None)]),
+            (
+                "gh pr merge 3 && gh pr merge 4",
+                vec![number(3, None), number(4, None)],
+            ),
+            // Queued, or failing that merged now.
+            (
+                "gh pr merge 3 --auto || gh pr merge 3",
+                vec![number(3, None)],
+            ),
+            (
+                "acli jira workitem transition --key AI-1 --status Done; \
+                 acli jira workitem transition --key AI-2 --status Done",
+                vec![issue("AI-1"), issue("AI-2")],
+            ),
             (
                 "gh pr merge 3 --squash 2>&1 | tail -1",
                 vec![number(3, None)],
