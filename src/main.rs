@@ -98,8 +98,9 @@ enum Command {
     /// specific.
     ///
     /// Exits 0 when the condition is met, 3 when it can no longer be met
-    /// (closed while waiting for a merge, a red suite, or nothing left to
-    /// change), 4 on timeout, and 5 when a reference can't be read. Composes
+    /// (closed while waiting for a merge, a red suite, no checks to wait for,
+    /// or nothing left to change), 4 on timeout, and 5 when there is no such
+    /// pull request or issue, or it isn't visible to you. Composes
     /// with the shell: `inkling wait --until merged 42 && deploy`.
     Wait {
         /// What to wait on — a pull request or issue's URL, `owner/repo#12`, or a shorter
@@ -117,7 +118,7 @@ enum Command {
         #[arg(long, short, default_value = "30m", value_parser = inkling::config::parse_duration)]
         timeout: std::time::Duration,
         /// How often to look.
-        #[arg(long, default_value = "15s", value_parser = inkling::config::parse_duration)]
+        #[arg(long, default_value = "15s", value_parser = inkling::config::parse_nonzero_duration)]
         interval: std::time::Duration,
         /// Emit the outcome as JSON.
         #[arg(long)]
@@ -379,8 +380,6 @@ fn main() {
     }
 
     let directory = log_directory(&cli.common);
-    // Sweep first: max_log_files only prunes on rotation, so a job that
-    // stopped running would otherwise keep its files forever.
     if let Some(dir) = &directory {
         let _ = obs::prune(dir, obs::KEEP_DAYS);
     }
@@ -542,8 +541,10 @@ fn run(cli: &Cli, counted: &mut Counted) -> Result<i32, String> {
             ndjson,
         } => {
             let hosts = Config::load(&path).unwrap_or_default().github.hosts;
+            let (query_words, links) = recall_words(words, &hosts)?;
             let query = inkling::recall::Query {
-                words: recall_words(words, &hosts)?,
+                words: query_words,
+                links,
                 since: *since,
                 until: *until,
                 who: present("--who", who.as_deref().map(|w| w.trim_start_matches('@')))?,
@@ -559,7 +560,7 @@ fn run(cli: &Cli, counted: &mut Counted) -> Result<i32, String> {
                 return Err("--until must be after --since".into());
             }
             let recall = recall_store(&cli.common);
-            counted.words = Some(query.words.len());
+            counted.words = Some(words.len());
             let mut hits = recall.search(&query)?;
             counted.truncated = Some(hits.len() > *limit);
             hits.truncate(*limit);
@@ -1015,7 +1016,7 @@ fn run(cli: &Cli, counted: &mut Counted) -> Result<i32, String> {
             // to read somebody else's.
             let (owner, events) = match since {
                 Some(cursor) => {
-                    let file = watches.read();
+                    let file = watches.read_current().map_err(|e| e.to_string())?;
                     let owner = reader_named(&file, &cursor.owner)?;
                     let due = inkling::domain::watch::addressed(&file.events, cursor.seq, &owner)
                         .into_iter()
@@ -1098,7 +1099,6 @@ fn run(cli: &Cli, counted: &mut Counted) -> Result<i32, String> {
                 watching,
                 polled = shared.polled,
                 shared = shared.shared,
-                starved = shared.starved,
                 peak_watches = shared.peak_watches,
                 peak_batch = shared.peak_batch,
                 takeovers = shared.takeovers,
@@ -1489,8 +1489,8 @@ fn reader_named(
     match matching.as_slice() {
         [one] => Ok(one.to_string()),
         [] => Err(format!(
-            "{name}: no reader's id is or starts with that. One that never subscribed, \
-             or was silent for {} days, has no cursor; `inkling events` without --since starts from what is new",
+            "{name}: no reader's id is or starts with that. One silent for {} days is \
+             forgotten; `inkling events` without --since starts from what is new",
             inkling::adapters::watches_json::SUBSCRIBER_RETENTION.num_days(),
         )),
         many => Err(format!(
@@ -1826,21 +1826,29 @@ fn serve_args(common: &Common) -> Vec<String> {
     args
 }
 
-/// The words to search for, a link turned into the key recall files it under.
+/// The words to search for, and each link as the key recall files it under.
 /// Words given but all blank are refused: an empty shell variable shouldn't
 /// turn a search into a listing.
-fn recall_words(words: &[String], hosts: &[String]) -> Result<Vec<String>, String> {
+fn recall_words(words: &[String], hosts: &[String]) -> Result<(Vec<String>, Vec<String>), String> {
     use inkling::domain::detect::{Target, parse_target};
+    use inkling::domain::model::Reference;
     if !words.is_empty() && words.iter().all(|word| word.trim().is_empty()) {
         return Err("the words are blank; give none to list by time".into());
     }
-    Ok(words
-        .iter()
-        .map(|word| match parse_target(word, hosts) {
-            Ok(Target::Reference(reference)) if word.contains("://") => reference.key(),
-            _ => word.clone(),
-        })
-        .collect())
+    let (mut plain, mut links) = (Vec::new(), Vec::new());
+    for word in words {
+        match parse_target(word, hosts) {
+            // A channel's messages are filed under keys that begin with its.
+            Ok(Target::Reference(reference @ Reference::SlackChannel { .. }))
+                if word.contains("://") =>
+            {
+                plain.push(reference.key())
+            }
+            Ok(Target::Reference(reference)) if word.contains("://") => links.push(reference.key()),
+            _ => plain.push(word.clone()),
+        }
+    }
+    Ok((plain, links))
 }
 
 /// A filter's value, refused when given blank: `--who ""` would match anyone.
@@ -3602,10 +3610,17 @@ mod tests {
             |w: &[&str]| recall_words(&w.iter().map(|w| w.to_string()).collect::<Vec<_>>(), &hosts);
         assert_eq!(
             words(&["https://github.com/dpep/inkling/pull/35", "recall"]).unwrap(),
-            vec!["github.com/dpep/inkling#35", "recall"]
+            (
+                vec!["recall".to_string()],
+                vec!["github.com/dpep/inkling#35".to_string()]
+            )
         );
-        assert_eq!(words(&["#35"]).unwrap(), vec!["#35"]);
-        assert!(words(&[]).unwrap().is_empty());
+        assert_eq!(words(&["#35"]).unwrap().0, vec!["#35"]);
+        assert_eq!(
+            words(&["https://acme.slack.com/archives/C0123ABCD"]).unwrap(),
+            (vec!["slack:C0123ABCD".to_string()], vec![])
+        );
+        assert_eq!(words(&[]).unwrap(), (vec![], vec![]));
         assert!(words(&["", " "]).is_err());
     }
 

@@ -815,6 +815,8 @@ pub struct Summary {
 #[derive(Debug, Clone, Default)]
 pub struct Query {
     pub words: Vec<String>,
+    /// Keys to match whole, so one isn't also every longer number's.
+    pub links: Vec<String>,
     pub since: Option<DateTime<Utc>>,
     pub until: Option<DateTime<Utc>>,
     pub who: Option<String>,
@@ -900,9 +902,26 @@ const NAMED: usize = 8;
 
 fn search(connection: &Connection, query: &Query) -> rusqlite::Result<Vec<Hit>> {
     // Which items the words matched, how well, and where. Lower rank is better.
-    let matched = match query.words.is_empty() {
+    let matched = match query.words.is_empty() && query.links.is_empty() {
         true => None,
-        false => Some(matching(connection, &query.words)?),
+        false => {
+            let mut matched = matching(connection, &query.words)?;
+            // First: a link names one thing, where a word may be anywhere.
+            for link in &query.links {
+                let (rank, excerpts) = matched.entry(link.clone()).or_default();
+                *rank = f64::NEG_INFINITY;
+                let text = format!("[{link}]");
+                excerpts.insert(
+                    0,
+                    Excerpt {
+                        field: Field::Key,
+                        text,
+                    },
+                );
+                excerpts.truncate(EXCERPTS);
+            }
+            Some(matched)
+        }
     };
 
     // Activity is what happened, not when it was read: a watch polled every
@@ -1360,6 +1379,31 @@ mod tests {
             excerpts(&hits[0]),
             vec![(Field::Title, "Rewrite the web [services] client")]
         );
+    }
+
+    #[test]
+    fn a_link_finds_only_what_it_links() {
+        let (_dir, recall) = scratch();
+        recall.readings(
+            Utc::now(),
+            &[
+                (pr(7), sighting("Seven", State::Open)),
+                (pr(70), sighting("Seventy", State::Open)),
+            ],
+            &[],
+        );
+        let link = |words: &[&str]| Query {
+            links: vec![pr(7).key()],
+            ..query(words)
+        };
+        let hits = recall.search(&link(&[])).unwrap();
+        assert_eq!(keys(&hits), [pr(7).key()]);
+        assert_eq!(
+            excerpts(&hits[0]),
+            [(Field::Key, "[github.com/dpep/inkling#7]")]
+        );
+        let hits = recall.search(&link(&["seven"])).unwrap();
+        assert_eq!(keys(&hits), [pr(7).key(), pr(70).key()]);
     }
 
     #[test]

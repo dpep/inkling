@@ -38,8 +38,20 @@ let a running `inkling wait` finish before waiting on an issue: an older one pol
 - **Every `gh pr …` and `acli jira workitem` on a line is watched**, not just the first of each, and
   recall keeps what each wrote.
 - **`inkling wait --until done` on several waits for all of them.** One closed was enough.
-- **`inkling wait` on several returns when any one of them moves**, whatever the others hold at. One
-  already closed made it give up at once with exit 3, and some moves went unnoticed.
+- **`inkling wait --until checks` no longer passes on a commit that was just replaced.** With another
+  wait running on the same pull request, or one killed in the last 30 seconds, it took that one's
+  reading, even from before your push, and could exit 0 for CI that never ran. A wait's first reading
+  is now its own.
+- **A short `inkling wait` beside another one gets an answer.** It could time out having read nothing.
+- **`inkling wait` on several returns when any one of them moves**, whatever the others hold at, and
+  even while another can't be read. One already closed made it give up at once with exit 3, and some
+  moves went unnoticed.
+- **`inkling wait --interval 0s` is refused** instead of asking GitHub without pause.
+- **A link given to `inkling recall` finds only what it links.** `…/pull/7` also found #70, and could
+  list it first.
+- **A `gh pr …` and a `gh issue …` on one line are both read.** 0.6.0 knew only the first kind.
+- **Cleaning up old logs leaves other files alone.** In a shared `--log-dir`, anything old named
+  `inkling…log…` went, such as `inkling-catalog.csv`.
 - **A pull request link in another command's output isn't watched.** `git log -1 && git push`, or a
   build after `gh pr edit`, could watch whatever a commit message or changelog cited. A link now
   counts alone on its line, except after `gh pr create`, whose link can be echoed in a sentence.
@@ -55,6 +67,9 @@ let a running `inkling wait` finish before waiting on an issue: an older one pol
   again.** It is logged with where it happened, and the source is read again next time.
 - **Upgrading one of two installs no longer leaves an idle session with no server.** A newer build at
   another path upgraded the store, and the old server stood down with nothing to take its place.
+  Any prompt now brings back a server that stopped or was killed.
+- **A failed check that can't be read again no longer holds back all other news.** It waits at most
+  five minutes for the second reading.
 - **`inkling watch slack:C…/<ts>` on a reply already watched reads it when one is due**, as watching
   it by its permalink does. And a reply first watched in that form learns its thread from a later
   permalink, so its replies are found. A channel asked for by its id is read too.

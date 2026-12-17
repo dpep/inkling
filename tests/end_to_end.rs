@@ -114,6 +114,27 @@ fn pull_request_news_does_not_wait_for_jira() {
 }
 
 #[test]
+fn a_prompt_brings_back_a_server_that_was_killed() {
+    let world = World::new("revive");
+    world.issue("AI-1", "To Do");
+    world.inkling(&["watch", "AI-1"], "");
+    world.eventually("a server", || world.server().is_some());
+    let killed = world.server().unwrap();
+    let status = std::process::Command::new("kill")
+        .args(["-9", &killed.to_string()])
+        .status()
+        .unwrap();
+    assert!(status.success());
+
+    world.hook("prompt", serde_json::json!({}));
+    world.eventually("a new server", || {
+        world.server().is_some_and(|pid| pid != killed)
+    });
+    world.issue("AI-1", "In Progress");
+    world.told("→ In Progress");
+}
+
+#[test]
 fn a_newly_installed_build_takes_over_and_still_delivers() {
     let world = World::new("handoff");
     world.install();
