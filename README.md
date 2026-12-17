@@ -46,7 +46,7 @@ on your `PATH`: the hooks call it by name.
 
 ## Quick start
 
-Inkling reaches a session through five Claude Code hooks.
+Inkling reaches a session through six Claude Code hooks.
 
 ### With the plugin (recommended)
 
@@ -71,6 +71,7 @@ Add the hooks to Claude Code's `settings.json`. For GitHub and Jira:
     "SessionStart":     [{ "hooks": [{ "type": "command", "command": "inkling hook session-start" }] }],
     "SessionEnd":       [{ "hooks": [{ "type": "command", "command": "inkling hook session-end" }] }],
     "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "inkling hook prompt" }] }],
+    "PreToolUse":       [{ "matcher": "Bash", "hooks": [{ "type": "command", "command": "inkling hook pre-tool", "async": true }] }],
     "PostToolUse":      [{ "matcher": "Bash", "hooks": [{ "type": "command", "command": "inkling hook post-tool", "async": true }] }],
     "PostToolUseFailure": [{ "matcher": "Bash", "hooks": [{ "type": "command", "command": "inkling hook post-tool", "async": true }] }]
   }
@@ -99,6 +100,10 @@ through `acli`, and Slack through Claude Code's connector.
 - `session-start` subscribes the session, so transitions are pushed into it.
 - `session-end` detaches it.
 - `prompt` prints anything the push didn't deliver. It is the safety net, not the main path.
+- `pre-tool` notes a merge or Jira transition as its command starts, so a reading that catches it
+  half way isn't news to the session making it. Keep it `async`: Claude Code holds the command
+  for a `PreToolUse` hook that isn't, and blocks it if the hook fails, as an `inkling` too old to
+  know `pre-tool` does.
 - `post-tool` watches whatever pull request or issue a command was about, and any Slack message
   the session posted, so you never run `inkling watch` yourself. Optional, but it is what makes
   Inkling disappear into the background. `PostToolUseFailure` runs it too: Claude Code sends a

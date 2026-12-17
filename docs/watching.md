@@ -442,6 +442,9 @@ baseline, `departed`, `tried_at`, `own`).
   that had yet to read it.
 - **Version 5 adds each reader's `acted` receipts** (a merge or transition
   the session ran). A version 4 file reads with none, which is what it held.
+- **Version 6 gives each `acted` receipt a target state, a beginning, an end
+  and its tool call.** A version 5 one names no state and claims nothing, so
+  an act in flight across the upgrade can be told once.
 - **Builds from before this rule still quarantine.** They parse everything
   before looking at the version. Nothing this build does can reach them;
   version 2 or later only parses for them if it holds nothing they lack.
@@ -616,6 +619,32 @@ a commit message):
 - Not `gh pr merge --auto` or `--disable-auto`: the merge happens later,
   unseen, and that push is the most useful one there is.
 
+Both ends matter because neither the command nor the reading is an instant.
+A Jira read takes seconds (3.4s median in one report), and the transition it
+sees can be one whose command hasn't returned: `post-tool` wrote its receipt
+54ms after the push. So `pre-tool` notes the command as it starts, and
+`post-tool` when it ends, matched by tool call. Two commands never get an
+end: one denied at its prompt, where no hook fires, and one sent to the
+background, whose `PostToolUse` fires as it starts. Both are taken to last
+`UNENDED_ACT`, ten minutes.
+
+An act spans time, so it says where it leads, and claims only a transition
+that ends there: `gh pr merge` claims `merged`, `--status "In Review"` claims
+In Review. Without that, `gh pr ready 45 && gh pr checks 45 --watch` claimed
+the approval and the merge that came while it watched. What is left is
+somebody else making the same move meanwhile: deny the agent's `gh pr merge`,
+merge on the web within ten minutes, and `merged` waits in `events`. What
+arrives somewhere else is told, even when the session helped: a PR readied and
+approved between two readings is `draft → approved`, and pushed.
+
+`pre-tool` reads the current branch before the line runs, so a line that first
+changes branch (`git switch fix-it && gh pr merge`) names nothing until
+`post-tool`. Otherwise the first hook's word stands: after `--delete-branch`
+the branch checked out is the base, which can be another pull request's head.
+
+Holding a push back and rechecking was rejected: a merge at the head of a
+long line reports its end minutes later, and every push would pay the wait.
+
 A line that exits nonzero counts as well. Claude Code reports it to
 `PostToolUseFailure` and never to `PostToolUse` (recorded with 2.1.351), so
 `gh pr merge 45 && …; git rebase …` merged and left no receipt (2026-12-14).
@@ -639,9 +668,10 @@ Each objection, and how it is answered:
   reader watches a pull request whose head has the same branch name.
 - **It is new durable state with its own failure semantics.** It is, and it
   is the reactions' semantics, not a new set: per reader on the watch,
-  `acted` holds an axis and a time. A transition on that axis read at or
-  after the act is a receipt; the reading after the act settles it whatever
-  it showed. So a merge that was blocked, or a transition that failed, is
+  `acted` holds an axis and when the command began and ended. A transition
+  on that axis is a receipt if the command had begun by the time the reading
+  ended; a reading begun after the command ended settles it whatever it
+  showed. So a merge that was blocked, or a transition that failed, is
   gone by the next reading and can't swallow a person merging ten minutes
   on. A reading taken *before* the act but recorded after neither spends nor
   settles it. The failure mode left is a merge queue that lands between the
@@ -1607,7 +1637,7 @@ different `acli` version.
 
 ## How it fails
 
-Five hooks put inkling inside every Claude Code session on the machine, so the
+Six hooks put inkling inside every Claude Code session on the machine, so the
 guarantee has to be stated rather than hoped for:
 
 > **Inkling failing costs a session the notification and nothing else.** Every

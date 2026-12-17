@@ -2,11 +2,23 @@
 
 ## Unreleased
 
-**Upgrading.** Update the Claude Code plugin. If you wired the hooks by hand, add the
-`PostToolUseFailure` entry from the README.
+**Upgrading.** Update `inkling`, then the Claude Code plugin. If you wired the hooks by hand, add the
+`PreToolUse` and `PostToolUseFailure` entries from the README. `watches.json` becomes version 6 on
+its first write; an older build then leaves it alone and says so.
+
+### New
+
+- **`inkling hook pre-tool`**, for `PreToolUse`, notes a merge or transition as its command starts.
 
 ### Fixed
 
+- **Your own merge or Jira transition isn't pushed back when a reading catches it mid-command.**
+  It counted only if the command had finished before the reading began, so a slow `acli`, or a long
+  line after the merge, lost the race. Now it counts if the command had begun by the time the
+  reading ended. This covers a merge sent to the background, and one that deletes the branch that
+  named it.
+- **Somebody else's move right after yours is pushed.** You approved and @alice merged before the
+  next reading, and the merge was taken for yours. Only the state your command leads to is.
 - **A merge or transition is yours even when a later command on the same line fails.** `gh pr merge
   42 && make test` with failing tests left no receipt, so your own merge was pushed back to you.
   A pull request such a line opened or pushed to is watched, too.
