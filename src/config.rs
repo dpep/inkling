@@ -338,7 +338,15 @@ pub fn parse_duration(raw: &str) -> Result<Duration, String> {
     }
 }
 
-/// `parse_duration`, with an `expecting` that tells a bare number what it's
+/// `parse_duration`, for a pace: zero would spin.
+pub fn parse_nonzero_duration(raw: &str) -> Result<Duration, String> {
+    match parse_duration(raw) {
+        Ok(Duration::ZERO) => Err("must be longer than zero".into()),
+        parsed => parsed,
+    }
+}
+
+/// `parse_nonzero_duration`, with an `expecting` that tells a bare number what it's
 /// missing — `5` reads as seconds to a person and as nothing to humantime.
 fn duration<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Duration, D::Error> {
     struct Visitor;
@@ -348,11 +356,7 @@ fn duration<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Duratio
             f.write_str("a duration with a unit, e.g. 5s or 2m")
         }
         fn visit_str<E: serde::de::Error>(self, raw: &str) -> Result<Duration, E> {
-            match parse_duration(raw) {
-                Ok(Duration::ZERO) => Err("must be longer than zero".into()),
-                parsed => parsed,
-            }
-            .map_err(|e| E::custom(format!("{raw:?}: {e}")))
+            parse_nonzero_duration(raw).map_err(|e| E::custom(format!("{raw:?}: {e}")))
         }
     }
     deserializer.deserialize_str(Visitor)

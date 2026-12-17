@@ -70,9 +70,12 @@ processes that coordinate through a small shared file of their own,
   one request — the existing provider already batches N references into one
   aliased GraphQL query, so "poll once for everyone" is literally
   `provider.lookup(&all_watched_refs)`. It writes the observations back.
-- Non-holders don't touch GitHub at all; they read the latest observations
-  from the file (a local read, cheap at any frequency) and evaluate their own
-  predicate.
+- A waiter takes its first reading itself, since one from before it began may
+  be of a commit a push has replaced. After that, non-holders read the latest
+  observations from the file (a local read, cheap at any frequency) and
+  evaluate their own predicate. One the file can't answer asks GitHub for its
+  own references, so nobody waits on a holder that was killed or doesn't know
+  of them yet.
 - A lease whose heartbeat is older than ~2 poll intervals is stale and taken
   over. A watch past its deadline is garbage, collected by whoever next holds
   the file. Crashed waiters therefore need no reaper: the deadline that every
@@ -252,7 +255,8 @@ A 3-reference batch *including* the rollup measured **1 point** of GitHub's
   It also gets the property a hand-rolled lockfile misses: the kernel
   releases the lock when the process dies, so a `kill -9` can't leave a stale
   one. `state.json` got the same lock, as its own change.
-- **A partial reading is not judged.** Not in the design, and load-bearing: a
+- **A partial reading is not judged**, except by `changed`, which one
+  reference moving settles. Not in the design, and load-bearing: a
   waiter whose shared readings cover only some of its references would fold
   `min` over the subset and could report met while the missing reference is
   nowhere near. The loop now distinguishes "fewer readings than references"
@@ -315,7 +319,7 @@ question gets settled by counting rather than by recollection:
 
 ```
 wait finished until=changed outcome="timed_out" waited_seconds=20 polls=5
-  watching=1 polled=5 shared=0 starved=0 peak_watches=2 peak_batch=1
+  watching=1 polled=5 shared=0 peak_watches=2 peak_batch=1
   takeovers=0 incomplete=0 failures=0
 ```
 
@@ -325,8 +329,8 @@ What each field is there to answer:
   usage means the lease is coordination without load; delete it and keep
   `wait` a self-contained poll loop.
 - **`polled` vs `shared`** — the saving, per waiter. A waiter with
-  `polled=0, shared=4` made no GitHub request at all; its four readings came
-  from somebody else's one query.
+  `polled=1, shared=4` made one GitHub request, its first; the other four
+  readings came from somebody else's.
 - **`peak_batch` vs `watching`** — whether a poll covered more than its own
   waiter's references. Equal means no dedup happened even when several
   waiters were present, i.e. they were watching disjoint things.
@@ -336,9 +340,6 @@ What each field is there to answer:
 - **`waited_seconds`** against `polls` — what a real wait costs, which is
   what the `--timeout` and `--interval` defaults should be tuned from rather
   than guessed at.
-- **`starved`** — ticks where a non-holder found no fresh reading. Persistent
-  non-zero says readings arrive slower than waiters ask, which argues for a
-  shorter interval, not for more pollers.
 - **`takeovers`** and **`failures`** — how often a holder dies mid-wait and
   how often GitHub blips. Both are meant to be rare; neither being rare is
   its own finding.

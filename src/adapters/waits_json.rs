@@ -148,7 +148,8 @@ impl Waits {
         claim
     }
 
-    /// The readings for one waiter's references — but only as a complete set.
+    /// The readings for one waiter's references, none older than `oldest` —
+    /// but only as a complete set.
     ///
     /// A partial answer would be worse than none: the condition folds with
     /// `min`, so judging two pull requests on one reading could report met
@@ -156,15 +157,13 @@ impl Waits {
     fn complete_reading(
         &self,
         references: &[Reference],
-        now: DateTime<Utc>,
-        fresh_for: Duration,
+        oldest: DateTime<Utc>,
     ) -> Option<Vec<Lookup>> {
         references
             .iter()
             .map(|reference| {
                 let reading = self.readings.get(&reference.to_string())?;
-                let age = (now - reading.at).to_std().unwrap_or(Duration::ZERO);
-                if age > fresh_for {
+                if reading.at < oldest {
                     return None;
                 }
                 let status = match &reading.outcome {
@@ -241,10 +240,6 @@ pub struct Stats {
     pub polled: u32,
     /// Ticks where another waiter's reading answered instead — the saving.
     pub shared: u32,
-    /// Ticks with no complete fresh reading to read. Non-zero means waiters
-    /// are asking faster than readings arrive, which argues for a shorter
-    /// interval rather than for more polling.
-    pub starved: u32,
     /// Most watches in the file at once, this one included. Stuck at 1 means
     /// the lease is coordination without load.
     pub peak_watches: usize,
@@ -266,6 +261,9 @@ pub struct SharedObserver<'a> {
     /// lease holder may go before it's taken over. Both are the poll interval
     /// with slack, since that's the rate readings arrive at.
     tolerance: Duration,
+    /// When this waiter first looked. An earlier reading may be of a commit
+    /// since replaced, so its first is always its own.
+    since: std::cell::Cell<Option<DateTime<Utc>>>,
     provider: &'a dyn StatusProvider,
     clock: &'a dyn Clock,
     stats: std::cell::RefCell<Stats>,
@@ -293,6 +291,7 @@ impl<'a> SharedObserver<'a> {
             ),
             deadline,
             tolerance: interval.saturating_mul(2),
+            since: std::cell::Cell::new(None),
             provider,
             clock,
             stats: std::cell::RefCell::default(),
@@ -356,10 +355,13 @@ impl<'a> SharedObserver<'a> {
 impl Observer for SharedObserver<'_> {
     fn observe(&self, references: &[Reference]) -> Result<Vec<Lookup>, ProviderError> {
         let now = self.clock.now();
+        let since = self.since.get().unwrap_or(now);
+        self.since.set(Some(since));
+        let tolerance = chrono::TimeDelta::from_std(self.tolerance).unwrap_or_default();
 
         // First pass under the lock: register, tidy, and find out whether
         // this process is the one that polls this tick.
-        let (polling, existing) = {
+        let (leads, wanted) = {
             let _lock = FileLock::acquire(&self.lock_path())
                 .map_err(|e| ProviderError::Transport(e.to_string()))?;
             let mut waits = self.load();
@@ -372,7 +374,7 @@ impl Observer for SharedObserver<'_> {
                 },
             );
             let claim = waits.claim(&self.holder, now, self.tolerance);
-            let existing = waits.complete_reading(references, now, self.tolerance);
+            let existing = waits.complete_reading(references, since.max(now - tolerance));
             let wanted = waits.all_references();
 
             let mut stats = self.stats.borrow_mut();
@@ -388,18 +390,15 @@ impl Observer for SharedObserver<'_> {
 
             self.save(&waits)
                 .map_err(|e| ProviderError::Transport(e.to_string()))?;
-            (claim.polls().then_some(wanted), existing)
-        };
-
-        let Some(wanted) = polling else {
-            // Somebody else is polling. Their readings, or nothing yet —
-            // nothing yet reads as "keep waiting", which is correct.
-            let mut stats = self.stats.borrow_mut();
-            stats.shared += 1;
-            if existing.is_none() {
-                stats.starved += 1;
+            match (claim.polls(), existing) {
+                (true, _) => (true, wanted),
+                (false, Some(existing)) => {
+                    self.stats.borrow_mut().shared += 1;
+                    return Ok(existing);
+                }
+                // Somebody else is polling, but hasn't read these lately.
+                (false, None) => (false, references.to_vec()),
             }
-            return Ok(existing.unwrap_or_default());
         };
 
         {
@@ -416,19 +415,23 @@ impl Observer for SharedObserver<'_> {
         let _lock = FileLock::acquire(&self.lock_path())
             .map_err(|e| ProviderError::Transport(e.to_string()))?;
         let mut waits = self.load();
-        waits.record(&lookups, polled_at);
+        // As old as the question: what GitHub answered may have moved since.
+        waits.record(&lookups, now);
         // Only a successful poll refreshes the heartbeat, so a holder that
         // can't reach GitHub loses the lease to someone who maybe can.
-        waits.lease = Some(Lease {
-            holder: self.holder.clone(),
-            heartbeat: polled_at,
-        });
+        if leads {
+            waits.lease = Some(Lease {
+                holder: self.holder.clone(),
+                heartbeat: polled_at,
+            });
+        }
         self.save(&waits)
             .map_err(|e| ProviderError::Transport(e.to_string()))?;
 
-        Ok(waits
-            .complete_reading(references, polled_at, self.tolerance)
-            .unwrap_or_default())
+        Ok(lookups
+            .into_iter()
+            .filter(|(reference, _)| references.contains(reference))
+            .collect())
     }
 }
 
@@ -592,14 +595,10 @@ mod tests {
 
         assert!(
             waits
-                .complete_reading(&[reference(1), reference(2)], now, Duration::from_secs(30))
+                .complete_reading(&[reference(1), reference(2)], now)
                 .is_none()
         );
-        assert!(
-            waits
-                .complete_reading(&[reference(1)], now, Duration::from_secs(30))
-                .is_some()
-        );
+        assert!(waits.complete_reading(&[reference(1)], now).is_some());
     }
 
     #[test]
@@ -611,11 +610,7 @@ mod tests {
         );
         assert!(
             waits
-                .complete_reading(
-                    &[reference(1)],
-                    at("2026-08-25T12:00:31Z"),
-                    Duration::from_secs(30)
-                )
+                .complete_reading(&[reference(1)], at("2026-08-25T12:00:01Z"))
                 .is_none(),
             "an old answer would resolve a wait on stale news"
         );
@@ -658,10 +653,15 @@ mod tests {
         let first =
             SharedObserver::new(&path, deadline, Duration::from_secs(15), &provider, &clock);
         first.observe(&[reference(1)]).unwrap();
-        let after_first = provider.calls();
-
         let second =
             SharedObserver::new(&path, deadline, Duration::from_secs(15), &provider, &clock);
+        clock.advance(chrono::TimeDelta::seconds(1));
+        second.observe(&[reference(1)]).unwrap();
+        clock.advance(chrono::TimeDelta::seconds(14));
+        first.observe(&[reference(1)]).unwrap();
+        let after_first = provider.calls();
+
+        clock.advance(chrono::TimeDelta::seconds(1));
         let lookups = second.observe(&[reference(1)]).unwrap();
 
         assert_eq!(
@@ -670,6 +670,36 @@ mod tests {
             "the second waiter cost no GitHub call — this is the dedup"
         );
         assert_eq!(lookups[0].1.as_ref().map(|s| s.state), Ok(State::Open));
+    }
+
+    #[test]
+    fn a_waiters_first_reading_is_its_own() {
+        // Another wait read green, then a push replaced the commit. Whether
+        // that waiter still runs or was killed, its reading is of the old one.
+        let clock = FixedClock::at("2026-08-25T12:00:00Z");
+        let provider = ScriptedStatusProvider::new();
+        provider.set(&reference(1), State::Approved);
+        provider.set(&reference(2), State::Merged);
+        let path = scratch("first-reading");
+        let deadline = at("2099-01-01T00:00:00Z");
+        let new =
+            || SharedObserver::new(&path, deadline, Duration::from_secs(15), &provider, &clock);
+        let polling = new();
+        polling.observe(&[reference(1)]).unwrap();
+
+        provider.set(&reference(1), State::Open);
+        clock.advance(chrono::TimeDelta::seconds(6));
+        let read = |number| new().observe(&[reference(number)]).unwrap()[0].1.clone();
+        assert_eq!(read(1).unwrap().state, State::Open);
+        assert_eq!(
+            read(2).unwrap().state,
+            State::Merged,
+            "one nobody is polling is read too"
+        );
+        assert_eq!(
+            super::read(&path).unwrap().lease.unwrap().holder,
+            polling.holder
+        );
     }
 
     #[test]
@@ -736,17 +766,14 @@ mod tests {
         let holder =
             SharedObserver::new(&path, deadline, Duration::from_secs(15), &provider, &clock);
         holder.observe(&[reference(1)]).unwrap();
+        clock.advance(chrono::TimeDelta::seconds(1));
         let reader =
             SharedObserver::new(&path, deadline, Duration::from_secs(15), &provider, &clock);
+        reader.observe(&[reference(1)]).unwrap();
         reader.observe(&[reference(1)]).unwrap();
 
         assert_eq!(holder.stats().polled, 1);
         assert_eq!(holder.stats().shared, 0);
-        assert_eq!(
-            reader.stats().polled,
-            0,
-            "the second waiter queried nothing"
-        );
         assert_eq!(reader.stats().shared, 1);
         assert_eq!(
             reader.stats().peak_watches,
@@ -835,9 +862,7 @@ mod tests {
             )],
             now,
         );
-        let lookups = waits
-            .complete_reading(&[reference(1)], now, Duration::from_secs(30))
-            .unwrap();
+        let lookups = waits.complete_reading(&[reference(1)], now).unwrap();
         assert_eq!(
             lookups[0].1.as_ref().unwrap().checks,
             Some(CheckState::Failure)
@@ -851,9 +876,7 @@ mod tests {
         let now = at("2026-08-25T12:00:00Z");
         let mut waits = Waits::default();
         waits.record(&[(reference(1), Err(RefError::NotFound))], now);
-        let lookups = waits
-            .complete_reading(&[reference(1)], now, Duration::from_secs(30))
-            .unwrap();
+        let lookups = waits.complete_reading(&[reference(1)], now).unwrap();
         assert_eq!(lookups[0].1, Err(RefError::NotFound));
     }
 }

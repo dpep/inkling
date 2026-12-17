@@ -230,7 +230,7 @@ title:	t
 body:	follows https://github.com/o/r/pull/5
 >>>>>
 # two new pull requests: both watched, neither taken as the one made
-touched github.com/o/r#12 <gh pr view>
+touched github.com/o/r#12 <gh pr create>
 touched github.com/o/r#5 <gh pr view>
 =====
 gh pr create --title t --body b && gh pr view --json body
@@ -239,8 +239,9 @@ https://github.com/o/r/pull/12
 {"body":"see https://github.com/o/r/pull/5"}
 >>>>>
 # two new pull requests: both watched, neither taken as the one made
-touched github.com/o/r#12 <gh pr view>
+touched github.com/o/r#12 <gh pr create>
 touched github.com/o/r#5 <gh pr view>
+said github.com/o/r#12 title=Some("t") text="t\n\nb"
 =====
 gh pr merge --squash 7 -R o/r
 -----
@@ -1182,7 +1183,7 @@ body:	Follow-up to https://github.com/o/r/pull/5
 url:	https://github.com/o/r/pull/12
 >>>>>
 # two new pull requests: both watched, neither taken as the one made
-touched github.com/o/r#12 <gh pr view>
+touched github.com/o/r#12 <gh pr create>
 touched github.com/o/r#5 <gh pr view>
 =====
 gh pr create --fill 2>&1

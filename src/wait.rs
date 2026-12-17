@@ -98,10 +98,11 @@ impl Wait<'_> {
         let mut failures = 0;
         let mut incomplete = 0;
         let mut total_failures = 0;
-        let mut last = Vec::new();
-        // Where this wait started, set by the first complete reading.
-        // `--until changed` measures against it; nothing else looks.
-        let mut baseline: Option<Vec<Observation>> = None;
+        // The latest reading of each reference, in the order asked for.
+        let mut last: Vec<Observation> = Vec::new();
+        // The first reading of each. `--until changed` measures against it;
+        // nothing else looks.
+        let mut baseline: Vec<Observation> = Vec::new();
 
         self.sleeper.sleep(self.settle.min(self.timeout));
 
@@ -113,37 +114,50 @@ impl Wait<'_> {
                     .unwrap_or(Duration::ZERO)
             };
 
-            match self.poll() {
-                Ok(Poll::Vanished(gone)) => {
-                    // Decisive whenever it happens, but the value is on the
-                    // first poll: a typo shouldn't cost the full timeout.
+            let error = match self.poll() {
+                // Decisive whenever it happens, but the value is on the
+                // first poll: a typo shouldn't cost the full timeout.
+                Ok(poll) if !poll.vanished.is_empty() => {
                     return Ok(Report {
                         outcome: Outcome::Vanished,
                         until: self.until,
                         observations: Vec::new(),
-                        vanished: gone,
+                        vanished: poll.vanished,
                         waited: elapsed(),
                         polls,
                         incomplete,
                         failures: total_failures,
                     });
                 }
-                // A shared poller answers with nothing until its first
-                // reading lands. That is not "no references to judge" — the
-                // fold is a minimum, so judging a subset could report met
-                // while the missing reference is nowhere near.
-                Ok(Poll::Incomplete) => incomplete += 1,
-                Ok(Poll::Seen(observations)) => {
-                    failures = 0;
-                    last = observations;
-                    // Before judging, not after: a pull request that is
-                    // already finished should say so on the first poll
-                    // rather than sit out an interval to discover it.
-                    baseline.get_or_insert_with(|| last.clone());
-                    let outcome = match resolve(self.until, &last, baseline.as_deref()) {
-                        Resolution::Met => Some(Outcome::Met),
-                        Resolution::Precluded => Some(Outcome::Precluded),
-                        Resolution::Pending => None,
+                Ok(poll) => {
+                    let complete = poll.observations.len() >= self.references.len();
+                    for seen in &poll.observations {
+                        if !baseline.iter().any(|b| b.reference == seen.reference) {
+                            baseline.push(seen.clone());
+                        }
+                    }
+                    last = self
+                        .references
+                        .iter()
+                        .filter_map(|reference| {
+                            let of = |o: &&Observation| o.reference == *reference;
+                            poll.observations
+                                .iter()
+                                .find(of)
+                                .or_else(|| last.iter().find(of))
+                                .cloned()
+                        })
+                        .collect();
+                    // On the first poll too: a pull request that is already
+                    // finished should say so rather than sit out an interval.
+                    // A missing reading leaves no verdict safe, the fold being
+                    // a minimum, except that one of those read moved.
+                    let outcome = match resolve(self.until, &poll.observations, Some(&baseline)) {
+                        Resolution::Met if complete || self.until == Until::Changed => {
+                            Some(Outcome::Met)
+                        }
+                        Resolution::Precluded if complete => Some(Outcome::Precluded),
+                        _ => None,
                     };
                     if let Some(outcome) = outcome {
                         return Ok(Report {
@@ -157,15 +171,22 @@ impl Wait<'_> {
                             failures: total_failures,
                         });
                     }
-                }
-                Err(error) => {
-                    failures += 1;
-                    total_failures += 1;
-                    if failures >= MAX_CONSECUTIVE_FAILURES {
-                        return Err(error);
+                    match complete {
+                        true => failures = 0,
+                        false if poll.failed.is_none() => incomplete += 1,
+                        false => {}
                     }
-                    tracing::warn!(%error, attempt = failures, "poll failed; still waiting");
+                    poll.failed.map(ProviderError::Transport)
                 }
+                Err(error) => Some(error),
+            };
+            if let Some(error) = error {
+                failures += 1;
+                total_failures += 1;
+                if failures >= MAX_CONSECUTIVE_FAILURES {
+                    return Err(error);
+                }
+                tracing::warn!(%error, attempt = failures, "poll failed; still waiting");
             }
 
             // Checked after the poll, so a wait always takes at least one
@@ -194,44 +215,34 @@ impl Wait<'_> {
     }
 
     fn poll(&self) -> Result<Poll, ProviderError> {
-        let mut observations = Vec::new();
-        let mut vanished = Vec::new();
-        let mut failed: Option<String> = None;
-
+        let mut poll = Poll::default();
         for (reference, status) in self.observer.observe(&self.references)? {
             match status {
-                Ok(status) => observations.push(Observation {
+                Ok(status) => poll.observations.push(Observation {
                     reference,
                     state: status.state,
                     checks: status.checks,
                     title: status.title,
                     issue: status.issue,
                 }),
-                Err(RefError::NotFound) => vanished.push(reference),
+                Err(RefError::NotFound) => poll.vanished.push(reference),
                 // Rate limits and the like arrive here. Transient as far as
                 // this loop is concerned; the retry budget decides.
-                Err(RefError::Other(message)) => failed = Some(message),
+                Err(RefError::Other(message)) => poll.failed = Some(message),
             }
         }
 
-        if !vanished.is_empty() {
-            return Ok(Poll::Vanished(vanished));
-        }
-        if let Some(message) = failed {
-            return Err(ProviderError::Transport(message));
-        }
-        match observations.len() < self.references.len() {
-            true => Ok(Poll::Incomplete),
-            false => Ok(Poll::Seen(observations)),
-        }
+        Ok(poll)
     }
 }
 
-enum Poll {
-    Seen(Vec<Observation>),
-    Vanished(Vec<Reference>),
-    /// Fewer readings than references — no verdict is safe on those.
-    Incomplete,
+/// One look at every reference.
+#[derive(Default)]
+struct Poll {
+    observations: Vec<Observation>,
+    vanished: Vec<Reference>,
+    /// What went wrong with one that couldn't be read.
+    failed: Option<String>,
 }
 
 #[cfg(test)]
@@ -331,6 +342,49 @@ mod tests {
         .expect("wait ran");
         assert_eq!(report.polls, 1);
         assert_eq!(report.waited, SETTLE, "read only after settling");
+    }
+
+    #[test]
+    fn a_move_counts_while_another_reference_cannot_be_read() {
+        let polls = |two: Vec<Result<State, RefError>>| {
+            let one = [State::Open, State::Merged];
+            let polls = one.into_iter().zip(two).map(|(one, two)| {
+                Ok(vec![
+                    (reference(1), Ok(RefStatus::new(one))),
+                    (reference(2), two.map(RefStatus::new)),
+                ])
+            });
+            Script::of(polls.collect())
+        };
+        let blip = || Err(RefError::Other("502".into()));
+        let clock = FixedClock::at("2026-08-25T12:00:00Z");
+        let wait = |until, script: &Script| {
+            Wait {
+                references: vec![reference(1), reference(2)],
+                until,
+                timeout: Duration::from_secs(40),
+                interval: Duration::from_secs(15),
+                settle: Duration::ZERO,
+                observer: script,
+                clock: &clock,
+                sleeper: &Fast(&clock),
+            }
+            .execute()
+            .expect("wait ran")
+        };
+        // Never read, read late, and read then lost.
+        for two in [
+            vec![blip(), blip()],
+            vec![blip(), Ok(State::Open)],
+            vec![Ok(State::Open), blip()],
+        ] {
+            let report = wait(Until::Changed, &polls(two.clone()));
+            assert_eq!(report.outcome, Outcome::Met, "{two:?}");
+            assert_eq!(report.polls, 2);
+            let report = wait(Until::Reached(State::Merged), &polls(two.clone()));
+            assert_eq!(report.outcome, Outcome::TimedOut, "{two:?}");
+            assert_eq!(report.observations[0].state, State::Merged);
+        }
     }
 
     #[test]

@@ -88,6 +88,14 @@ pub fn init(options: &Options) -> Logging {
     Logging { _guard: guard }
 }
 
+/// Whether `path` is named as `init` names a day's file: `inkling.<date>.log`.
+fn is_log(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.strip_prefix("inkling.")?.strip_suffix(".log"))
+        .is_some_and(|date| date.parse::<chrono::NaiveDate>().is_ok())
+}
+
 /// `max_log_files` only prunes when it rotates, so a job that stops running
 /// leaves its files forever. Sweeping on startup covers that.
 pub fn prune(directory: &Path, keep_days: usize) -> std::io::Result<usize> {
@@ -107,11 +115,7 @@ pub fn prune(directory: &Path, keep_days: usize) -> std::io::Result<usize> {
     for entry in entries.flatten() {
         let path = entry.path();
         // Only ever our own files — the directory may not be exclusively ours.
-        let ours = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.starts_with("inkling") && n.contains("log"));
-        if !ours {
+        if !is_log(&path) {
             continue;
         }
         let stale = entry
@@ -134,11 +138,7 @@ pub fn log_files(directory: &Path) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = entries
         .flatten()
         .map(|e| e.path())
-        .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with("inkling") && n.contains("log"))
-        })
+        .filter(|p| is_log(p))
         .collect();
     files.sort();
     files
@@ -342,12 +342,12 @@ mod tests {
     #[test]
     fn old_logs_are_deleted_and_recent_ones_kept() {
         let dir = TempDir::new("prune");
-        write_aged(&dir.0, "inkling.log.2026-07-01", 30);
-        write_aged(&dir.0, "inkling.log.2026-08-11", 1);
+        write_aged(&dir.0, "inkling.2026-07-01.log", 30);
+        write_aged(&dir.0, "inkling.2026-08-11.log", 1);
 
         assert_eq!(prune(&dir.0, 14).unwrap(), 1);
-        assert!(!dir.0.join("inkling.log.2026-07-01").exists());
-        assert!(dir.0.join("inkling.log.2026-08-11").exists());
+        assert!(!dir.0.join("inkling.2026-07-01.log").exists());
+        assert!(dir.0.join("inkling.2026-08-11.log").exists());
     }
 
     #[test]
@@ -356,11 +356,13 @@ mod tests {
         let dir = TempDir::new("foreign");
         write_aged(&dir.0, "something-else.log", 90);
         write_aged(&dir.0, "notes.txt", 90);
+        write_aged(&dir.0, "inkling-catalog.csv", 90);
 
         assert_eq!(prune(&dir.0, 14).unwrap(), 0);
         assert_eq!(prune(&dir.0, usize::MAX).unwrap(), 0);
         assert!(dir.0.join("something-else.log").exists());
         assert!(dir.0.join("notes.txt").exists());
+        assert!(dir.0.join("inkling-catalog.csv").exists());
     }
 
     #[test]

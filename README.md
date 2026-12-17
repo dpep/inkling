@@ -136,14 +136,15 @@ that settle first.
 | --- | --- |
 | 0 | condition met |
 | 2 | error: config, credentials, GitHub unreachable |
-| 3 | can no longer be met: closed while waiting to merge, CI red, or nothing left to change |
+| 3 | can no longer be met: closed while waiting to merge, CI red, no checks to wait for, or nothing left to change |
 | 4 | timed out, still undecided |
-| 5 | no such pull request, or not visible with these credentials |
+| 5 | no such pull request or issue, or not visible with these credentials |
 
 A timeout still prints the last reading, so there's something to act on. Several pull requests
-must all satisfy the condition. `--json` emits the outcome for a script.
+must all satisfy the condition; by default, any one of them moving is enough. `--json` emits the outcome for a script.
 
-Overlapping waits share one poll, coordinated through `waits.json`. Nothing to start or manage: a
+Each wait takes its own first reading; after that, overlapping ones share a poll, coordinated
+through `waits.json`. Nothing to start or manage: a
 killed waiter is taken over, and every wait expires at the deadline its `--timeout` implies.
 
 ## Watching
@@ -154,7 +155,7 @@ killed waiter is taken over, and every wait expires at the deadline its `--timeo
 inkling watch you/repo#42 AI-123    # a pull request or GitHub issue, and a Jira issue
 inkling watch https://acme.slack.com/archives/C0123ABCD/p1786596050245879
 inkling watch '#incidents' --ttl 7d  # a whole Slack channel
-inkling watch you/repo#42 --ttl 2h  # default is 72h
+inkling watch you/repo#44 --ttl 2h  # default is 72h; watching again can only extend it
 inkling watch                       # what's watched, and how long each has left before its TTL
 inkling unwatch 42                  # short forms work once it is watched; or --all
 inkling events                      # what's moved, and nothing when nothing has
@@ -313,7 +314,8 @@ the next prompt:
 
 - A start: CI beginning (`… → pending`) or a draft marked ready (`draft → open`). The verdict that
   follows is pushed.
-- Comments only you wrote.
+- Comments only you wrote. If something else is pushed first, only `inkling events --since` shows
+  them.
 - Less of something: a removed reaction.
 - Anything past five messages in five minutes to one session.
 

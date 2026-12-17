@@ -236,6 +236,9 @@ pub(crate) fn hook(event: HookEvent, config: &Config, common: &Common) -> Result
             if let Some(news) = news(&due, &input.session_id) {
                 println!("{news}");
             }
+            // One that was killed, or stood down because this prompt upgraded
+            // the store, has nothing else to bring it back in an idle session.
+            ensure_serving(config, common, "prompt");
             Ok(())
         }
     }

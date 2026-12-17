@@ -319,6 +319,10 @@ fn red(job: Option<u64>, host: &str, owner: &str, repo: &str, number: u64) -> St
 /// re-reads a watch a minute after it moves, so this costs about a minute.
 pub const RED_SETTLE: TimeDelta = TimeDelta::seconds(30);
 
+/// How long red waits for that reading. While nothing can be read — GitHub is
+/// down, or the watch is paused — everything behind it waits too.
+pub const RED_UNSETTLED: TimeDelta = TimeDelta::minutes(5);
+
 /// What to do with a transition that is otherwise worth a turn.
 #[derive(Debug, PartialEq, Eq)]
 enum Ripe {
@@ -330,7 +334,7 @@ enum Ripe {
     Hold,
 }
 
-fn ripe(event: &Event, watches: &Watches) -> Ripe {
+fn ripe(event: &Event, watches: &Watches, now: DateTime<Utc>) -> Ripe {
     if event.axis != Axis::Checks || event.to != CheckState::Failure.as_str() {
         return Ripe::Push;
     }
@@ -349,7 +353,7 @@ fn ripe(event: &Event, watches: &Watches) -> Ripe {
     else {
         return Ripe::Push;
     };
-    match seen.at - event.at >= RED_SETTLE {
+    match seen.at - event.at >= RED_SETTLE || now - event.at >= RED_UNSETTLED {
         true => Ripe::Push,
         false => Ripe::Hold,
     }
@@ -477,7 +481,7 @@ pub fn round(sessions: &dyn Sessions, watches: &Watches, clock: &dyn Clock) -> V
                 if reach(event, subscriber) < Reach::Push {
                     continue;
                 }
-                match ripe(event, watches) {
+                match ripe(event, watches, clock.now()) {
                     Ripe::Push => owed.push(event),
                     Ripe::Pass => {}
                     Ripe::Hold => break,
@@ -1622,6 +1626,21 @@ mod tests {
         assert_eq!(texts.len(), 1, "{texts:?}");
         assert!(texts[0].contains("success → failure"), "{texts:?}");
         assert!(texts[0].contains("open → approved"), "{texts:?}");
+    }
+
+    #[test]
+    fn red_nothing_can_read_again_is_pushed_in_the_end() {
+        let mut watches = green_and_attached();
+        read(&mut watches, State::Open, CheckState::Failure, 0);
+        let sessions = FakeSessions::default();
+        let after = |wait: TimeDelta| {
+            let clock = FixedClock::at(&now().to_rfc3339());
+            clock.advance(wait);
+            round(&sessions, &watches, &clock);
+            sessions.texts().len()
+        };
+        assert_eq!(after(RED_UNSETTLED - TimeDelta::seconds(1)), 0);
+        assert_eq!(after(RED_UNSETTLED), 1);
     }
 
     #[test]

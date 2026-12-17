@@ -425,46 +425,54 @@ pub fn touched(command: &str, output: &str, hosts: &[String]) -> Vec<(Reference,
             add(reference, *why);
         }
     }
-    // The output is the whole line's, read for the first verb only: once
-    // `gh pr view` has printed a body, every URL after it is prose.
-    match ran.first() {
-        // Everything new to the output is watched; they are the ones made only
-        // when there are no more of them than commands that make one.
-        Some((why, _)) if why.creates() => {
-            for create in [Why::Create, Why::IssueCreate] {
-                let made = ran.iter().filter(|(why, _)| *why == create).count();
-                if made == 0 {
-                    continue;
+    // The output is the whole line's, read for the first verb of each kind:
+    // once something has printed a body, every URL after it is prose.
+    let viewed = ran
+        .iter()
+        .any(|(why, _)| matches!(why, Why::View | Why::IssueView));
+    for on_issue in [false, true] {
+        match ran.iter().find(|(why, _)| why.on_issue() == on_issue) {
+            // Everything new to the output is watched. The ones made are
+            // those alone on their line, or any when none is, and only when
+            // there are no more of them than commands that make one.
+            Some((create, _)) if create.creates() => {
+                let made = ran.iter().filter(|(why, _)| why == create).count();
+                let view = if on_issue { Why::IssueView } else { Why::View };
+                let new = fresh(command, output, *create, hosts);
+                let mut own = fresh(command, output, view, hosts);
+                if own.is_empty() {
+                    own.clone_from(&new);
                 }
-                let new = fresh(command, output, create, hosts);
-                let why = match new.len() <= made {
-                    true => create,
-                    false => Why::View,
-                };
                 for reference in new {
+                    let why = match own.len() <= made && own.contains(&reference) {
+                        true => *create,
+                        false => Why::View,
+                    };
                     add(reference, why);
                 }
             }
-        }
-        Some((Why::View | Why::IssueView, _)) | None => {}
-        // Output is only seen, unless the verb named nothing and the output
-        // names one: the one it acted on, as `gh pr comment` prints.
-        Some((why, words)) => {
-            // Named nothing: no link, no number, and no word only the shell
-            // knows outside prose. A flag's value (`--add-label bug`) names
-            // nothing.
-            let arguments = arguments(*why, words);
-            let bare = detect(&arguments, hosts).is_empty()
-                && !arguments
-                    .split_whitespace()
-                    .any(|word| word == "$" || word.trim_start_matches('#').parse::<u64>().is_ok());
-            let new = fresh(command, output, *why, hosts);
-            for reference in printed(output, *why, hosts) {
-                let why = match bare && new == [reference.clone()] {
-                    true => *why,
-                    false => Why::View,
-                };
-                add(reference, why);
+            None => {}
+            Some(_) if viewed => {}
+            // Output is only seen, unless the verb named nothing and the
+            // output names one: the one it acted on, as `gh pr comment`
+            // prints.
+            Some((why, words)) => {
+                // Named nothing: no link, no number, and no word only the
+                // shell knows outside prose. A flag's value (`--add-label
+                // bug`) names nothing.
+                let arguments = arguments(*why, words);
+                let bare = detect(&arguments, hosts).is_empty()
+                    && !arguments.split_whitespace().any(|word| {
+                        word == "$" || word.trim_start_matches('#').parse::<u64>().is_ok()
+                    });
+                let new = fresh(command, output, *why, hosts);
+                for reference in printed(output, *why, hosts) {
+                    let why = match bare && new == [reference.clone()] {
+                        true => *why,
+                        false => Why::View,
+                    };
+                    add(reference, why);
+                }
             }
         }
     }
@@ -1563,6 +1571,57 @@ mod touched_tests {
             names("gh pr merge 3 -R o/r && gh issue view 9 -R o/r", pr),
             ["github.com/o/r#9", "github.com/o/r#3"],
             "an issue's text is prose"
+        );
+    }
+
+    #[test]
+    fn a_line_about_an_issue_and_a_pull_request_is_read_for_both() {
+        let pull = "https://github.com/o/r/pull/12#issuecomment-1\n";
+        let issue = "https://github.com/o/r/issues/9\n";
+        for (command, output, expected) in [
+            (
+                "url=$(gh issue create -t T -b B); gh pr comment 12 -b \"Follow-up: $url\"",
+                pull.to_string(),
+                vec!["github.com/o/r#12"],
+            ),
+            (
+                "gh issue create -t T -b B && gh pr edit --add-label x",
+                format!("{issue}{pull}"),
+                vec!["github.com/o/r#12", "github.com/o/r#9"],
+            ),
+            (
+                "gh pr create -t T -b B && gh issue comment 9 -b fix",
+                format!("{pull}{issue}"),
+                vec!["github.com/o/r#12", "github.com/o/r#9"],
+            ),
+            (
+                "gh pr merge 12 --squash && gh issue comment 9 -b done",
+                issue.to_string(),
+                vec!["github.com/o/r#9"],
+            ),
+        ] {
+            assert_eq!(names(command, &output), expected, "{command}");
+        }
+    }
+
+    #[test]
+    fn only_a_link_alone_on_its_line_was_made_when_there_is_one() {
+        // The first create failed; the log after them cites another.
+        let hosts = vec!["github.com".to_string()];
+        let found = touched(
+            "gh pr create -t A -b A; gh pr create -t B -b B; git log -1",
+            "pull request create failed: No commits between main and a\n\
+             https://github.com/o/r/pull/13\n\
+             commit x\n    follow up to https://github.com/o/r/pull/5\n",
+            &hosts,
+        );
+        let whys: Vec<_> = found.iter().map(|(r, why)| (r.key(), *why)).collect();
+        assert_eq!(
+            whys,
+            [
+                ("github.com/o/r#13".to_string(), Why::Create),
+                ("github.com/o/r#5".to_string(), Why::View),
+            ]
         );
     }
 

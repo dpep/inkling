@@ -187,6 +187,9 @@ number.
   that saw it: pull costs no turn, and a wait is one answer someone asked for.
 - **A gone watch doesn't hold.** Nothing will read it again, so its red is
   pushed rather than kept forever.
+- **Nor does one that can't be read**, past `RED_UNSETTLED` (5m). GitHub being
+  down, or the watch paused, would otherwise keep back every other source's
+  news too. The cost is an unconfirmed red now and then.
 - **The retry's `pending → success` is still pushed.** The reader never heard
   the red, so it reads as a second green; telling them apart would need the
   red remembered per subscriber.
