@@ -17,7 +17,7 @@ its first write; an older build then leaves it alone and says so.
   line after the merge, lost the race. Now it counts if the command had begun by the time the
   reading ended. This covers a merge sent to the background, and one that deletes the branch that
   named it.
-- **Somebody else's move right after yours is pushed.** You approved and @alice merged before the
+- **Somebody else's move right after yours is pushed.** You approved, a teammate merged before the
   next reading, and the merge was taken for yours. Only the state your command leads to is.
 - **Every merge and transition on a line is yours**, not just the first: `gh pr merge 42 && gh pr
   merge 43` pushed the second back to you.
