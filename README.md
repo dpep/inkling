@@ -46,7 +46,7 @@ on your `PATH`: the hooks call it by name.
 
 ## Quick start
 
-Inkling reaches a session through four Claude Code hooks.
+Inkling reaches a session through five Claude Code hooks.
 
 ### With the plugin (recommended)
 
@@ -57,7 +57,7 @@ In Claude Code:
 /plugin install inkling@dpep
 ```
 
-That installs the four hooks and the inkling skill, which tells an agent what each pushed line
+That installs the hooks and the inkling skill, which tells an agent what each pushed line
 means and how to read more. Then open a pull request or push to one with `gh` or `git`, and its
 next transition arrives in the session on its own.
 
@@ -71,7 +71,8 @@ Add the hooks to Claude Code's `settings.json`. For GitHub and Jira:
     "SessionStart":     [{ "hooks": [{ "type": "command", "command": "inkling hook session-start" }] }],
     "SessionEnd":       [{ "hooks": [{ "type": "command", "command": "inkling hook session-end" }] }],
     "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "inkling hook prompt" }] }],
-    "PostToolUse":      [{ "matcher": "Bash", "hooks": [{ "type": "command", "command": "inkling hook post-tool", "async": true }] }]
+    "PostToolUse":      [{ "matcher": "Bash", "hooks": [{ "type": "command", "command": "inkling hook post-tool", "async": true }] }],
+    "PostToolUseFailure": [{ "matcher": "Bash", "hooks": [{ "type": "command", "command": "inkling hook post-tool", "async": true }] }]
   }
 }
 ```
@@ -100,7 +101,9 @@ through `acli`, and Slack through Claude Code's connector.
 - `prompt` prints anything the push didn't deliver. It is the safety net, not the main path.
 - `post-tool` watches whatever pull request or issue a command was about, and any Slack message
   the session posted, so you never run `inkling watch` yourself. Optional, but it is what makes
-  Inkling disappear into the background.
+  Inkling disappear into the background. `PostToolUseFailure` runs it too: Claude Code sends a
+  command that exits nonzero there, and `gh pr merge 42 && make test` merged even if the tests
+  failed.
 
 Each hook reads the payload on stdin and takes the session id from it. A hook never fails a
 session: whatever goes wrong, it writes a line to the log and exits 0 saying nothing.

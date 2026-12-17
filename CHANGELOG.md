@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+**Upgrading.** Update the Claude Code plugin. If you wired the hooks by hand, add the
+`PostToolUseFailure` entry from the README.
+
+### Fixed
+
+- **A merge or transition is yours even when a later command on the same line fails.** `gh pr merge
+  42 && make test` with failing tests left no receipt, so your own merge was pushed back to you.
+  A pull request such a line opened or pushed to is watched, too.
+
 ## 0.5.1 — 2026-12-04
 
 ### Changed
