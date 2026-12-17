@@ -434,7 +434,8 @@ pub fn touched(command: &str, output: &str, hosts: &[String]) -> Vec<(Reference,
         match ran.iter().find(|(why, _)| why.on_issue() == on_issue) {
             // Everything new to the output is watched. The ones made are
             // those alone on their line, or any when none is, and only when
-            // there are no more of them than commands that make one.
+            // there are no more of them than commands that make one. A new
+            // link in prose before them may be the one made, so then none is.
             Some((create, _)) if create.creates() => {
                 let made = ran.iter().filter(|(why, _)| why == create).count();
                 let view = if on_issue { Why::IssueView } else { Why::View };
@@ -443,8 +444,9 @@ pub fn touched(command: &str, output: &str, hosts: &[String]) -> Vec<(Reference,
                 if own.is_empty() {
                     own.clone_from(&new);
                 }
+                let sure = own.len() <= made && own.first() == new.first();
                 for reference in new {
-                    let why = match own.len() <= made && own.contains(&reference) {
+                    let why = match sure && own.contains(&reference) {
                         true => *create,
                         false => Why::View,
                     };
@@ -1623,6 +1625,17 @@ mod touched_tests {
                 ("github.com/o/r#5".to_string(), Why::View),
             ]
         );
+    }
+
+    #[test]
+    fn a_link_alone_after_the_made_one_was_echoed_is_not_taken_for_it() {
+        let found = touched(
+            "url=$(gh pr create -t T -b B); echo \"PR: $url\"; git log -1",
+            "PR: https://github.com/o/r/pull/12\ncommit x\n\n    https://github.com/o/r/pull/5\n",
+            &["github.com".to_string()],
+        );
+        assert_eq!(found.len(), 2, "both are watched: {found:?}");
+        assert!(found.iter().all(|(_, why)| *why == Why::View), "{found:?}");
     }
 
     #[test]

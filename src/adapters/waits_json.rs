@@ -428,9 +428,11 @@ impl Observer for SharedObserver<'_> {
         self.save(&waits)
             .map_err(|e| ProviderError::Transport(e.to_string()))?;
 
-        Ok(lookups
-            .into_iter()
-            .filter(|(reference, _)| references.contains(reference))
+        // One per reference asked for, named twice or not.
+        Ok(references
+            .iter()
+            .filter_map(|reference| lookups.iter().find(|(read, _)| read == reference))
+            .cloned()
             .collect())
     }
 }
@@ -700,6 +702,26 @@ mod tests {
             super::read(&path).unwrap().lease.unwrap().holder,
             polling.holder
         );
+    }
+
+    #[test]
+    fn one_reference_named_twice_is_answered_twice() {
+        let clock = FixedClock::at("2026-08-25T12:00:00Z");
+        let provider = ScriptedStatusProvider::new();
+        provider.set(&reference(1), State::Merged);
+        provider.set(&reference(2), State::Open);
+        let deadline = at("2099-01-01T00:00:00Z");
+        let observer = SharedObserver::new(
+            scratch("twice"),
+            deadline,
+            Duration::from_secs(15),
+            &provider,
+            &clock,
+        );
+        let asked = [reference(2), reference(1), reference(2)];
+        let answered = observer.observe(&asked).unwrap();
+        let of: Vec<_> = answered.into_iter().map(|(of, _)| of).collect();
+        assert_eq!(of, asked);
     }
 
     #[test]

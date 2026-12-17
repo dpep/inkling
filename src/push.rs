@@ -319,8 +319,8 @@ fn red(job: Option<u64>, host: &str, owner: &str, repo: &str, number: u64) -> St
 /// re-reads a watch a minute after it moves, so this costs about a minute.
 pub const RED_SETTLE: TimeDelta = TimeDelta::seconds(30);
 
-/// How long red waits for that reading. While nothing can be read — GitHub is
-/// down, or the watch is paused — everything behind it waits too.
+/// How long red waits for that reading when none can be had: GitHub isn't
+/// answering, or the watch is paused. Everything behind it waits too.
 pub const RED_UNSETTLED: TimeDelta = TimeDelta::minutes(5);
 
 /// What to do with a transition that is otherwise worth a turn.
@@ -346,14 +346,15 @@ fn ripe(event: &Event, watches: &Watches, now: DateTime<Utc>) -> Ripe {
     }
     // A watch that has gone will not be read again, so nothing would ever
     // settle it.
-    let Some(seen) = watches
-        .watches
-        .get(&event.reference.key())
-        .and_then(|watch| watch.seen.as_ref())
-    else {
+    let Some(watch) = watches.watches.get(&event.reference.key()) else {
         return Ripe::Push;
     };
-    match seen.at - event.at >= RED_SETTLE || now - event.at >= RED_UNSETTLED {
+    let Some(seen) = &watch.seen else {
+        return Ripe::Push;
+    };
+    // Not for time alone: a machine that slept reads again as it wakes.
+    let unreadable = watch.failures > 0 || watches.paused(watch);
+    match seen.at - event.at >= RED_SETTLE || unreadable && now - event.at >= RED_UNSETTLED {
         true => Ripe::Push,
         false => Ripe::Hold,
     }
@@ -1633,14 +1634,16 @@ mod tests {
         let mut watches = green_and_attached();
         read(&mut watches, State::Open, CheckState::Failure, 0);
         let sessions = FakeSessions::default();
-        let after = |wait: TimeDelta| {
+        let after = |watches: &Watches, wait: TimeDelta| {
             let clock = FixedClock::at(&now().to_rfc3339());
             clock.advance(wait);
-            round(&sessions, &watches, &clock);
+            round(&sessions, watches, &clock);
             sessions.texts().len()
         };
-        assert_eq!(after(RED_UNSETTLED - TimeDelta::seconds(1)), 0);
-        assert_eq!(after(RED_UNSETTLED), 1);
+        assert_eq!(after(&watches, RED_UNSETTLED), 0, "asleep, not unreadable");
+        watches.failed(&[pr(3)]);
+        assert_eq!(after(&watches, RED_UNSETTLED - TimeDelta::seconds(1)), 0);
+        assert_eq!(after(&watches, RED_UNSETTLED), 1);
     }
 
     #[test]

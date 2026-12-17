@@ -64,8 +64,6 @@ pub fn init(options: &Options) -> Logging {
             .rotation(Rotation::DAILY)
             .filename_prefix("inkling")
             .filename_suffix("log")
-            // Rotation alone still grows forever; this is what bounds it.
-            .max_log_files(KEEP_DAYS)
             .build(dir)
             .map_err(|e| eprintln!("inkling: cannot open log file: {e}"))
             .ok()?;
@@ -96,8 +94,8 @@ fn is_log(path: &Path) -> bool {
         .is_some_and(|date| date.parse::<chrono::NaiveDate>().is_ok())
 }
 
-/// `max_log_files` only prunes when it rotates, so a job that stops running
-/// leaves its files forever. Sweeping on startup covers that.
+/// Delete daily files older than `keep_days`. The appender's own
+/// `max_log_files` would take any `inkling*log` in a directory it may share.
 pub fn prune(directory: &Path, keep_days: usize) -> std::io::Result<usize> {
     let cutoff = std::time::SystemTime::now()
         .checked_sub(std::time::Duration::from_secs(

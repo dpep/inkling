@@ -380,8 +380,6 @@ fn main() {
     }
 
     let directory = log_directory(&cli.common);
-    // Sweep first: max_log_files only prunes on rotation, so a job that
-    // stopped running would otherwise keep its files forever.
     if let Some(dir) = &directory {
         let _ = obs::prune(dir, obs::KEEP_DAYS);
     }
@@ -1833,12 +1831,19 @@ fn serve_args(common: &Common) -> Vec<String> {
 /// turn a search into a listing.
 fn recall_words(words: &[String], hosts: &[String]) -> Result<(Vec<String>, Vec<String>), String> {
     use inkling::domain::detect::{Target, parse_target};
+    use inkling::domain::model::Reference;
     if !words.is_empty() && words.iter().all(|word| word.trim().is_empty()) {
         return Err("the words are blank; give none to list by time".into());
     }
     let (mut plain, mut links) = (Vec::new(), Vec::new());
     for word in words {
         match parse_target(word, hosts) {
+            // A channel's messages are filed under keys that begin with its.
+            Ok(Target::Reference(reference @ Reference::SlackChannel { .. }))
+                if word.contains("://") =>
+            {
+                plain.push(reference.key())
+            }
             Ok(Target::Reference(reference)) if word.contains("://") => links.push(reference.key()),
             _ => plain.push(word.clone()),
         }
@@ -3611,6 +3616,10 @@ mod tests {
             )
         );
         assert_eq!(words(&["#35"]).unwrap().0, vec!["#35"]);
+        assert_eq!(
+            words(&["https://acme.slack.com/archives/C0123ABCD"]).unwrap(),
+            (vec!["slack:C0123ABCD".to_string()], vec![])
+        );
         assert_eq!(words(&[]).unwrap(), (vec![], vec![]));
         assert!(words(&["", " "]).is_err());
     }
