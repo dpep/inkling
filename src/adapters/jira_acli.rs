@@ -268,10 +268,8 @@ mod tests {
 
     /// The REST issue resource, trimmed to the fields `--fields` asks for.
     ///
-    /// Built from Jira's documented shape rather than recorded: the sandbox
-    /// project this was developed against refuses both reads and writes with
-    /// the installed `acli` (see docs/watching.md). The refusal fixture below
-    /// *is* recorded, which is the half most likely to be wrong.
+    /// Built from Jira's documented shape rather than recorded (docs/watching.md,
+    /// "Known gap"). The refusal fixture below *is* recorded.
     fn issue(status: &str, category: &str) -> String {
         format!(
             r#"{{"id":"10001","key":"AI-1","fields":{{"summary":"Try the watch feature",

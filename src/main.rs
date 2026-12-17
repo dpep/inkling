@@ -119,10 +119,10 @@ enum Command {
         #[arg(long, short, default_value = "changed", value_parser = parse_until)]
         until: inkling::domain::wait::Until,
         /// Give up after this long, e.g. 90s, 30m, 2h.
-        #[arg(long, short, default_value = "30m", value_parser = humantime::parse_duration)]
+        #[arg(long, short, default_value = "30m", value_parser = inkling::config::parse_duration)]
         timeout: std::time::Duration,
         /// How often to look.
-        #[arg(long, default_value = "15s", value_parser = humantime::parse_duration)]
+        #[arg(long, default_value = "15s", value_parser = inkling::config::parse_duration)]
         interval: std::time::Duration,
         /// Emit the outcome as JSON.
         #[arg(long)]
@@ -146,7 +146,7 @@ enum Command {
         /// Stop watching after this long, e.g. 2h, 24h, 7d, 30d. A standing
         /// channel watch usually wants days.
         // Must equal watches_json::WATCH_TTL; a test holds them together.
-        #[arg(long, default_value = "72h", value_parser = humantime::parse_duration)]
+        #[arg(long, default_value = "72h", value_parser = inkling::config::parse_duration)]
         ttl: std::time::Duration,
         /// Emit the watch list as JSON.
         #[arg(long)]
@@ -183,7 +183,7 @@ enum Command {
         /// for one younger than this. A watch is due at 1/24 of how long it
         /// has been quiet, between 1m and 60m. Fresh readings cost nothing
         /// but a local file read.
-        #[arg(long, default_value = "60s", value_parser = humantime::parse_duration)]
+        #[arg(long, default_value = "60s", value_parser = inkling::config::parse_duration)]
         refresh: std::time::Duration,
         /// Emit the events as a JSON array.
         #[arg(long)]
@@ -268,7 +268,7 @@ enum Command {
         /// Only what this session did; a prefix of its id will do.
         #[arg(long, conflicts_with = "mine")]
         session: Option<String>,
-        /// At most this many results; says so on stderr when there were more.
+        /// At most this many results.
         #[arg(long, default_value_t = 50,
               value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..))]
         limit: usize,
@@ -374,7 +374,7 @@ token_command = "gh auth token"   # or token_env = "GITHUB_TOKEN"
 [serve]
 # interval = "15s"      # the shortest nap; otherwise it sleeps until a watch is due
 # idle_after = "5m"     # how long with nothing to do before it stands down
-# max_lifetime = "24h"  # so a rebuilt binary eventually gets picked up
+# max_lifetime = "24h"  # how long one process runs before a fresh one takes over
 "##;
 
 fn main() {
@@ -803,7 +803,8 @@ fn run(cli: &Cli, counted: &mut Counted) -> Result<i32, String> {
                     if paused > 0 {
                         println!("  paused    {paused} (every reader's session has ended)");
                     }
-                    println!("  events    {} in the last day", watched.events.len());
+                    let today = watched.moved_within(TimeDelta::hours(24), now);
+                    println!("  events    {today} in the last day");
                 }
                 Err(error) => println!("watching    unknown: {}", refused_store(error)),
             }
@@ -886,7 +887,7 @@ fn run(cli: &Cli, counted: &mut Counted) -> Result<i32, String> {
                             for line in finished_already(&references, &polled, &watches.read()) {
                                 println!("{line}");
                             }
-                            for line in unread(&references, &polled) {
+                            for line in unread(&references, &polled, &watches.read()) {
                                 println!("could not read {line}");
                                 unreadable = true;
                             }
@@ -1730,7 +1731,8 @@ fn parse_when_at(arg: &str, now: DateTime<chrono::Local>) -> Result<DateTime<Utc
         "yesterday" => return midnight(now.date_naive() - TimeDelta::days(1)),
         _ => {}
     }
-    if let Ok(back) = humantime::parse_duration(arg) {
+    if humantime::parse_duration(arg).is_ok() {
+        let back = inkling::config::parse_duration(arg)?;
         let back = TimeDelta::from_std(back).map_err(|e| e.to_string())?;
         return Ok(now.with_timezone(&Utc) - back);
     }
@@ -2228,7 +2230,8 @@ fn finished_already(
         .sightings
         .iter()
         .filter(|(reference, _)| {
-            asked.contains(reference) && !watches.watches.contains_key(&reference.key())
+            asked.iter().any(|asked| asked.same(reference))
+                && !watches.watches.contains_key(&reference.key())
         })
         .map(|(reference, sighting)| {
             format!(
@@ -2245,16 +2248,26 @@ fn finished_already(
 fn unread(
     asked: &[inkling::domain::model::Reference],
     polled: &inkling::watch::Polled,
+    watches: &inkling::adapters::watches_json::Watches,
 ) -> Vec<String> {
     let mut own = Vec::new();
     let mut whole: Vec<(&str, Vec<String>)> = Vec::new();
     for reference in asked {
+        // A failure names the watch, which may know a channel's name.
+        let reference = watches
+            .watches
+            .get(&reference.key())
+            .map_or(reference, |watch| &watch.reference);
         let mine = format!("{reference}: ");
         if let Some(line) = polled.failures.iter().find(|l| l.starts_with(&mine)) {
             own.push(line.clone());
             continue;
         }
-        if polled.sightings.iter().any(|(seen, _)| seen == reference) {
+        if polled
+            .sightings
+            .iter()
+            .any(|(seen, _)| seen.same(reference))
+        {
             continue;
         }
         let prefix = inkling::ports::ProviderError::prefix(reference);
@@ -2284,7 +2297,7 @@ fn typos(
 ) -> Vec<inkling::domain::model::Reference> {
     asked
         .iter()
-        .filter(|reference| polled.missing.contains(reference))
+        .filter(|reference| polled.missing.iter().any(|gone| gone.same(reference)))
         .filter(|reference| {
             watches
                 .watches
@@ -3213,7 +3226,7 @@ mod tests {
             ..Polled::default()
         };
         assert_eq!(
-            unread(&[pr(7)], &polled),
+            unread(&[pr(7)], &polled, &Watches::default()),
             ["github.com/dpep/inkling#7: not found or not visible"]
         );
     }
@@ -3244,6 +3257,41 @@ mod tests {
     }
 
     #[test]
+    fn what_became_of_a_watch_is_told_however_it_was_asked_for() {
+        // A channel prints as its name once that is known.
+        let channel = |name: Option<&str>| inkling::domain::model::Reference::SlackChannel {
+            channel: "C0E00000A".into(),
+            name: name.map(Into::into),
+        };
+        let now = chrono::Utc::now();
+        let mut watches = Watches::default();
+        let deadline = now + chrono::TimeDelta::hours(1);
+        watches.watch(&channel(Some("general")), "cli", deadline, now);
+        let asked = [channel(None)];
+        let failed = Polled {
+            failures: vec!["slack:#general: not found or not visible".into()],
+            missing: vec![channel(Some("general"))],
+            ..Polled::default()
+        };
+        assert_eq!(
+            unread(&asked, &failed, &watches),
+            ["slack:#general: not found or not visible"]
+        );
+        assert_eq!(super::typos(&asked, &failed, &watches).len(), 1);
+
+        let read = Polled {
+            sightings: vec![(channel(Some("general")), merged(7).1)],
+            failures: vec!["slack read failed: timed out".into()],
+            ..Polled::default()
+        };
+        assert!(unread(&asked, &read, &watches).is_empty(), "it was read");
+        assert_eq!(
+            finished_already(&asked, &read, &Watches::default()).len(),
+            1
+        );
+    }
+
+    #[test]
     fn watching_something_whose_whole_provider_failed_says_why() {
         let jira = |key: &str| inkling::domain::model::Reference::JiraIssue { key: key.into() };
         let polled = Polled {
@@ -3255,7 +3303,11 @@ mod tests {
             ..Polled::default()
         };
         assert_eq!(
-            unread(&[jira("AI-1"), jira("AI-2"), pr(7)], &polled),
+            unread(
+                &[jira("AI-1"), jira("AI-2"), pr(7)],
+                &polled,
+                &Watches::default()
+            ),
             ["AI-1, AI-2: jira request failed: running `acli`: no answer within 5s"]
         );
     }
@@ -3545,6 +3597,29 @@ mod tests {
         assert!(today <= now.with_timezone(&Utc));
         assert!(parse_when_at("2026-12-01", now).is_ok());
         assert!(parse_when_at("last tuesday", now).is_err());
+        let error = parse_when_at("300000years", now).unwrap_err();
+        assert!(error.contains("too long"), "{error}");
+    }
+
+    #[test]
+    fn a_duration_no_date_can_hold_is_a_usage_error() {
+        for args in [
+            ["watch", "AI-1", "--ttl"],
+            ["wait", "42", "--timeout"],
+            ["wait", "42", "--interval"],
+            ["events", "--json", "--refresh"],
+        ] {
+            let parsed = |duration: &str| {
+                let args = ["inkling"].iter().chain(&args).chain([&duration]);
+                <super::Cli as clap::Parser>::try_parse_from(args)
+            };
+            assert!(parsed("30d").is_ok(), "{args:?}");
+            for long in ["300000years", "300000000years"] {
+                let error = parsed(long).err().expect("refused");
+                assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation);
+                assert!(error.to_string().contains("too long"), "{error}");
+            }
+        }
     }
 
     #[test]

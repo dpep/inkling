@@ -228,11 +228,12 @@ the same reduced set, so the state and the check it names can't disagree.
   whole job — and a rule that only ever downgrades red is one sentence rather
   than a second opinion on everything.
 - **What can't be read can't clear a check.** No contexts, more of them than
-  the page held, or one this query doesn't select — a legacy commit status
-  arrives with neither name nor conclusion — and the rollup's own `FAILURE`
-  stands. Three cases, one reason, and the conservative way to be wrong: a
-  missed red costs more than a late one. Repositories still on legacy commit
-  statuses keep exactly the behavior they had.
+  the page held, or one that is neither a check run nor a commit status, and
+  the rollup's own `FAILURE` stands. Three cases, one reason, and the
+  conservative way to be wrong: a missed red costs more than a late one.
+- **A commit status is a check like any other.** GitHub keeps only the newest
+  per context, so each is its own newest run; red, pending and its name are
+  read from it as they are from a check run.
 - **The page went from 20 contexts to 100.** Superseded runs occupy slots, and
   20 was already short of real pull requests — home-assistant/core carries 35
   to 48. Measured the same day: a 3-reference batch is one rate-limit point at
@@ -334,8 +335,8 @@ Jira is read four issues at a time, each four claimed first as Slack is, so one
 hung issue holds up at most three others, a stop waits for one read, and
 `inkling events` doesn't repeat what the server is reading. `inkling watch`
 does read again: somebody asked. A worker that records something wakes the loop to deliver it.
-An issue that couldn't be read is tried again after 30s (`JIRA_READ_FLOOR`). Reads
-outside the server still take a source at a time. One
+An issue that couldn't be read is tried again after 30s (`JIRA_READ_FLOOR`),
+then [less and less often](#a-read-that-keeps-failing). Reads outside the server still take a source at a time. One
 batch for everything held a red pull request in memory behind every `claude -p`
 in the same poll — 9–75s each, serially (found 2026-11-18); putting Slack last
 in the poll only fixed the half inside one tick, because the next tick still
@@ -388,6 +389,15 @@ running server notices within a second rather than at its next wake.
   Neither is retried, so a broken build costs the silence we had before, never
   a loop. A successor can't immediately hand off again: its build and its
   start time are its own.
+
+- **A worker that panics ends the server**, which would otherwise look healthy
+  while one source was never read. The panic is logged at error (`a server
+  worker panicked`), the tick delivers what was already recorded, and the
+  server exits `panicked`. One that had run 10 minutes (`LASTED`) hands off at
+  once, so a rare bad answer costs an idle session only the gap. A younger one
+  doesn't: its successor would most likely panic the same way. The next session
+  to start, or tool call that touches something to watch, starts a server;
+  until then a prompt reads GitHub and Jira itself.
 
 ```
 a new build was installed; standing down for it executable=…/inkling
@@ -455,6 +465,8 @@ baseline, `departed`, `tried_at`, `own`).
 - **Version 6 gives each `acted` receipt a target state, a beginning, an end
   and its tool call.** A version 5 one names no state and claims nothing, so
   an act in flight across the upgrade can be told once.
+- **Version 7 adds `failures`**, which spaces out a read that keeps failing. A
+  version 6 file reads as having failed nothing.
 - **Builds from before this rule still quarantine.** They parse everything
   before looking at the version. Nothing this build does can reach them;
   version 2 or later only parses for them if it holds nothing they lack.
@@ -519,6 +531,26 @@ so a departed session is noticed when a watch is next due or at `SessionEnd`,
 rather than within 15s; and `wait` keeps its own interval — it is a
 foreground loop somebody is waiting on, and is not counted in `status`.
 
+### A read that keeps failing
+
+> Each failure in a row doubles the wait before the next attempt, from the
+> source's floor to its cap: **30s to 10 minutes for Jira, 5 minutes to an
+> hour for Slack**. Any reading starts it over.
+
+A key nobody can read, or a connector that has been logged out, costs an `acli`
+or a paid call at every attempt, for as long as the watch lasts. At the cap
+that is 6 an hour, or 1. `attempt_floor` is the rule; `failures` on the watch
+is the count it needs.
+
+- **The cap is also how late a recovery is noticed**, so it is short. A
+  missing `acli`, an expired login or an outage fails every issue at once, each
+  counts its own, and all are read within 10 minutes of it coming back.
+- **`inkling watch` reads at once, and starts the count over.** Somebody asked,
+  perhaps having just fixed it. A Slack message still waits out its 5 minutes.
+- **"Not found" isn't counted.** It is an answer, and
+  [a third in a row ends the watch](#slack-messages).
+- **GitHub has no floor to double.** Its retry is one batched query.
+
 ## Smaller decisions
 
 - **`watch` reads its targets immediately** rather than purely registering and
@@ -549,9 +581,8 @@ foreground loop somebody is waiting on, and is not counted in `status`.
   it has watched anything. Found by running it, not by reading it.
 - **The failing check's name rides along.** Measured 2026-09-20: a
   three-reference batch costs **one** rate-limit point with the rollup's
-  contexts or without them, so it is free — same request, same point. Only the
-  `CheckRun` half of the union is parsed, so a repository still on legacy
-  commit statuses reports red with no name, as before.
+  contexts or without them, so it is free — same request, same point. A check
+  run gives its `name`, a commit status its `context`.
 - **`acli` was kept as the Jira substrate** — it is installed and
   authenticated, and the alternative is a token this tool would own and have
   to protect for a read it gets for free. See the gap below.
@@ -895,8 +926,10 @@ tool call:
   immediately. The one lookup is below, and it is allowed because it is rare
   and the hook runs async.
 - **Narrow rather than clever.** References come from URLs, which are
-  unambiguous, from Jira keys only where they were arguments to `acli`, and
-  from the branches git itself reports a push landed. Bare `KEY-123` in
+  unambiguous, from Jira keys only where they were arguments to `acli` or
+  their browse URL was the whole of an argument, and from the branches git
+  itself reports a push landed. `git` and `gh` open no Jira link, so one in
+  their arguments is a message or a body. Bare `KEY-123` in
   output is not read: `UTF-8`, `SHA-256` and `CVE-2024` are all issue keys by
   shape. `gh pr list` is excluded because it names everybody's pull requests,
   not the caller's.
@@ -1061,7 +1094,10 @@ was found.
 - **A reply's replies are the later ones.** A permalink to a reply carries
   `thread_ts`; the thread is read from that root and only replies after the
   watched message count. A thread is one conversation, and what came before
-  was already there when you asked.
+  was already there when you asked. The form Inkling prints leaves the root
+  out, so a reply watched that way shows none until its permalink is watched:
+  the watch then learns the thread and takes a new silent first reading. One
+  that knows its thread keeps it, whichever form names it next.
 - **A reader is told each reply once, on whichever watch reads it first.**
   Every watch keeps every reply that answers it. Each reader has a told set
   of Slack replies (channel and ts, on its subscriber record): when a reading
@@ -1110,7 +1146,8 @@ point; for Slack it would be 60 paid calls an hour per message while it moves.
 So `watches_json::SLACK_READ_FLOOR` puts five minutes between *attempts*,
 whatever the schedule or a touch says — attempts, not successes, because a
 failing read costs as much as a good one and a broken connector must not be
-retried every tick. Two things follow:
+retried every tick. Ones that keep failing
+[back off further](#a-read-that-keeps-failing). Two things follow:
 
 - **Only the server and the explicit commands read Slack.** The prompt hook
   gives a refresh 3s; a bridge call can't fit, and abandoning one mid-flight
@@ -1624,9 +1661,6 @@ How rows get there:
   one. If Claude Code ever reports that a message was accepted, a cursor
   could advance on *that* rather than on the write, and the cost above
   disappears rather than being traded.
-- **An event for a reference that stopped being readable.** A watch on a typo
-  or a deleted PR polls quietly until its TTL. `watch` reports a typo at
-  registration and doesn't keep it, which is where a typo is actually caught.
 - **Batched Jira reads.** `acli jira workitem view` takes one key, so N
   watched issues cost N subprocesses, run four at a time so a poll waits
   about N/4 answers rather than N. Cheap at the volume a watch list runs at;
@@ -1643,10 +1677,11 @@ So the **refusal** fixture is recorded from the live binary — exit 1, empty
 stdout, `✗ Error: Issue does not exist or you do not have permission to see
 it.` on stderr — and the **success** fixtures are built from Jira's
 documented REST issue resource. The house rule is that fixtures invented
-ahead of a real transcript are hopes, not fixtures; that rule is being bent
-here, and the first real `inkling watch` of a Jira issue is the test. The parser
-branches on the first character rather than trying one shape and falling back
-(serde reads a struct from a JSON array positionally, so a list "parses" into
+ahead of a real transcript are hopes, not fixtures, and that rule is bent
+here. Real issues have since been watched through this parser, baseline and
+transitions both (2026-12-16), so the shape holds; a recorded response would
+still be better than an invented one. The parser branches on the first
+character rather than trying one shape and falling back (serde reads a struct from a JSON array positionally, so a list "parses" into
 an issue with every field defaulted), and unrecognized output is reported
 with a snippet of what actually arrived, because the likeliest failure is a
 different `acli` version.
@@ -1742,7 +1777,8 @@ and cursor move writes its own. Read them with `inkling logs -g polled` or
 `-g transition`.
 
 ```
-polled watches why="serve" watched=5 github=4 jira=1 slack=0 read=5 events=1 failures=0 elapsed_ms=412
+polled watches why="serve" watched=4 github=4 jira=0 slack=0 read=4 events=1 failures=0 elapsed_ms=412
+polled watches why="serve-jira" watched=1 github=0 jira=1 slack=0 read=1 events=0 failures=0 elapsed_ms=1510
 polled watches why="serve-slack" watched=1 github=0 jira=0 slack=1 read=1 events=0 failures=0 elapsed_ms=21480
 transition reference="github.com/dpep/inkling#3" axis="checks" from="pending" to="failure" seq=7 audience=1
 watch registered reference="github.com/dpep/inkling#3" owner="abc-123" deadline="2026-09-21T20:44:00Z"
@@ -1750,7 +1786,13 @@ subscribed subscriber="abc-123" socket="/tmp/cc-socks/9317.sock" reattached=fals
 pushed subscriber="abc-123" seq=7 outcome="written" elapsed_ms=1 advanced=true
 address dropped subscriber="abc-123" error=no session at /tmp/cc-socks/9317.sock: ...
 events read subscriber="abc-123" cursor_before=6 cursor_after=7 returned=1
-serve tick polled=true watched=5 transitions=1 attached=2 probed=1 written=1 detached=0 elapsed_ms=418 pulse="busy"
+```
+
+Each delivery round writes one more at debug, which only a server started with
+`-v` logs:
+
+```
+serve tick attached=2 probed=1 written=1 detached=0 elapsed_ms=2 pulse="busy" next="2026-09-20T20:45:00+00:00"
 ```
 
 **The triangle.** When somebody says "I never got notified", three counts

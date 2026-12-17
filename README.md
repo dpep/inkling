@@ -377,6 +377,8 @@ argument doesn't, nor does one in a heredoc or a comment.
 - `gh pr list` is not read at all: it names everybody's.
 - `acli jira workitem`: a Jira key only where it is an argument. Never a key-shaped word in
   output, where `UTF-8`, `SHA-256` and `CVE-2024` all qualify.
+- A Jira browse URL that is an argument by itself: `open https://you.atlassian.net/browse/AI-123`.
+  Not inside a longer argument, and not to `git` or `gh`, where it is prose.
 - The Slack send tool (`mcp__claude_ai_Slack__slack_send_message`, or your `[slack.mcp]`
   server's): the message it posted, by the permalink in its result into the channel it was told
   to post to. A link inside the message doesn't count.
@@ -492,7 +494,7 @@ token_command = "gh auth token"   # or token_env = "GITHUB_TOKEN"
 [serve]
 # interval = "15s"      # the shortest nap; otherwise it sleeps until a watch is due
 # idle_after = "5m"     # how long with nothing to do before it stands down
-# max_lifetime = "24h"  # so a rebuilt binary eventually gets picked up
+# max_lifetime = "24h"  # how long one process runs before a fresh one takes over
 ```
 
 Slack needs no config. Two optional settings, for when the defaults don't fit:

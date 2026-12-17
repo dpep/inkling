@@ -128,7 +128,7 @@ impl Poller<'_> {
     /// `poll`, of `these` only: what `inkling watch` just registered, without
     /// paying for anything else that happens to be due.
     pub fn poll_these(&self, these: &[Reference], why: &str) -> Result<Polled, StoreError> {
-        let given = |r: &Reference| these.contains(r);
+        let given = |r: &Reference| these.iter().any(|this| this.same(r));
         // Somebody asked, so a read that just failed is worth another.
         let now = self.clock.now();
         self.store.update(now, |watches| watches.retry(these))?;
@@ -230,7 +230,7 @@ impl Poller<'_> {
         let now = self.clock.now();
         self.store.update(now, |watches| {
             let mut due = watches.due_now(now, floor);
-            due.retain(|reference| references.contains(reference));
+            due.retain(|due| references.iter().any(|reference| reference.same(due)));
             watches.tried(&due, now);
             due
         })
@@ -251,10 +251,17 @@ impl Poller<'_> {
             began: read_at,
             ended: self.clock.now(),
         };
+        // Whatever came back no way at all, its whole provider's outage included.
+        let failed: Vec<Reference> = references
+            .iter()
+            .filter(|asked| !gone.contains(asked) && !read.iter().any(|(seen, _)| seen == *asked))
+            .cloned()
+            .collect();
         let events = self.store.update(span.ended, |watches| {
             watches.tried(references, read_at);
             let mut events = watches.record(&read, span);
             events.extend(watches.gone(&gone, read_at));
+            watches.failed(&failed);
             events
         })?;
         // After the store's lock is let go: recall waits on nobody.
@@ -516,7 +523,9 @@ impl Poller<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::adapters::watches_json::{FASTEST_READ, RETENTION};
+    use crate::adapters::watches_json::{
+        FASTEST_READ, JIRA_READ_FLOOR, RETENTION, SLACK_READ_FLOOR,
+    };
     use crate::domain::model::State;
     use crate::domain::wait::CheckState;
     use crate::domain::watch::{Axis, Category};
@@ -1345,6 +1354,131 @@ mod tests {
         assert_eq!(asked.failures.len(), 1, "`inkling watch` says why");
         h.clock.advance(TimeDelta::seconds(30));
         assert!(!work().skipped);
+    }
+
+    #[test]
+    fn a_threaded_reply_asked_for_by_its_printed_form_is_read_now() {
+        let threaded = Reference::SlackMessage {
+            channel: "C0123ABCD".into(),
+            ts: "1786596050.245879".into(),
+            thread: Some("1786596000.000001".into()),
+        };
+        let channel = |name: Option<&str>| Reference::SlackChannel {
+            channel: "C0E00000A".into(),
+            name: name.map(Into::into),
+        };
+        for (first, again) in [
+            (threaded, slack()),
+            (channel(Some("general")), channel(None)),
+        ] {
+            let h = Harness::new("printed-form");
+            h.slack.replied(&first, &[]);
+            h.watch(&first);
+            h.watch(&again);
+            let asked = h.poller().poll_these(&[again], "test").unwrap();
+            assert_eq!(asked.sightings.len(), 1, "{first:?}");
+            assert_eq!(asked.sightings[0].0, first, "and by the form that can");
+        }
+    }
+
+    /// Read `reference` whenever it comes due, and say how long after each of
+    /// `n` readings it was due again.
+    fn waits(h: &Harness, reference: &Reference, n: usize) -> Vec<TimeDelta> {
+        let due = || {
+            let watch = &h.store.read().watches[&reference.key()];
+            watch.next_read(TimeDelta::zero())
+        };
+        (0..n)
+            .map(|_| {
+                let polled = h.poller().poll(TimeDelta::zero(), "test").unwrap();
+                assert!(!polled.skipped, "it was due");
+                let wait = due() - h.clock.now();
+                h.clock.advance(wait);
+                wait
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_source_that_keeps_failing_is_asked_less_and_less() {
+        // One placeholder key cost an `acli` every 30s for hours, and a broken
+        // bridge a paid call every five minutes.
+        let h = Harness::new("backoff-slack");
+        h.watch(&slack());
+        let minutes = |waits: Vec<TimeDelta>| -> Vec<i64> {
+            waits.into_iter().map(|wait| wait.num_minutes()).collect()
+        };
+        assert_eq!(minutes(waits(&h, &slack(), 6)), [5, 10, 20, 40, 60, 60]);
+
+        h.slack.replied(&slack(), &[]);
+        waits(&h, &slack(), 1);
+        h.slack.statuses.borrow_mut().clear();
+        assert_eq!(
+            minutes(waits(&h, &slack(), 2)),
+            [5, 10],
+            "a reading starts the count again"
+        );
+    }
+
+    #[test]
+    fn a_whole_provider_s_outage_backs_off_and_recovers() {
+        let h = Harness::new("backoff-jira");
+        h.jira.set("AI-1", "To Do", Category::New);
+        h.jira.unreachable.set(true);
+        h.watch(&issue("AI-1"));
+        let seconds: Vec<i64> = waits(&h, &issue("AI-1"), 7)
+            .into_iter()
+            .map(|wait| wait.num_seconds())
+            .collect();
+        assert_eq!(seconds, [30, 60, 120, 240, 480, 600, 600]);
+
+        h.jira.unreachable.set(false);
+        assert_eq!(h.poll().sightings.len(), 1);
+    }
+
+    #[test]
+    fn asking_by_hand_reads_a_failing_watch_now() {
+        for (reference, since) in [
+            (issue("AI-1"), TimeDelta::seconds(1)),
+            // Still never inside its floor, which is what a read costs.
+            (slack(), SLACK_READ_FLOOR),
+        ] {
+            let h = Harness::new("backoff-asked");
+            h.jira.unreachable.set(true);
+            h.watch(&reference);
+            waits(&h, &reference, 6);
+            let poll = || h.poller().poll(TimeDelta::zero(), "test").unwrap();
+            assert!(!poll().skipped);
+            h.clock.advance(since);
+            assert!(poll().skipped);
+            let asked = h.poller().poll_these(&[reference], "test").unwrap();
+            assert_eq!(asked.failures.len(), 1, "it was read");
+        }
+    }
+
+    #[test]
+    fn not_found_is_an_answer_not_a_failure_to_back_off_from() {
+        let h = Harness::new("backoff-missing");
+        h.jira
+            .statuses
+            .borrow_mut()
+            .insert("AI-1".into(), Err(RefError::NotFound));
+        h.watch(&issue("AI-1"));
+        assert_eq!(
+            waits(&h, &issue("AI-1"), 2),
+            [JIRA_READ_FLOOR, JIRA_READ_FLOOR]
+        );
+        assert_eq!(h.poll().events.len(), 1, "and the third ends it");
+    }
+
+    #[test]
+    fn github_is_asked_again_at_the_next_tick_however_often_it_failed() {
+        let h = Harness::new("backoff-github");
+        h.github.set(&pr(3), State::Open);
+        h.github
+            .fail(&pr(3), RefError::Other("connection refused".into()));
+        h.watch(&pr(3));
+        assert_eq!(waits(&h, &pr(3), 4), [TimeDelta::zero(); 4]);
     }
 
     #[test]

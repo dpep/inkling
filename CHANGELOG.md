@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased
+
+**Upgrading.** `watches.json` becomes version 7 on its first write; an older build then leaves it
+alone and says so. Update every copy of `inkling` on the machine before running more than one.
+
+### Fixed
+
+- **A watch that can't be read is tried less and less often.** A Jira key that doesn't resolve cost
+  an `acli` every 30 seconds for as long as it was watched, and a Slack connector that was logged
+  out a paid call every five minutes. The wait now doubles with each failure, up to 10 minutes for
+  Jira and an hour for Slack, and any reading resets it. After fixing a login, `inkling watch <it>`
+  reads it without waiting out the rest; Slack is still read at most every five minutes.
+- **Mentioning a Jira link no longer watches the issue.** A browse URL anywhere in a command started
+  a watch, including in a commit message, a pull request body or a heredoc. Now it counts only as an
+  argument of a command that runs, like `open <url>`.
+- **Every `acli jira workitem` on a line is watched**, not just the first.
+- **`inkling status` counts the last day's events** where it says "in the last day". It counted all
+  it keeps, which is three days'.
+- **A duration too long for a date is refused** instead of crashing: `watch --ttl`, `wait --timeout`,
+  `recall --since` and the config's durations take at most 100 years.
+- **A crash while reading one source no longer leaves a server that looks healthy and never reads it
+  again.** It is logged as an error, and the server ends and is replaced.
+- **`inkling watch slack:C…/<ts>` on a reply already watched reads it when one is due**, as watching
+  it by its permalink does. And a reply first watched in that form learns its thread from a later permalink, so
+  its replies are found. A channel asked for by its id is read too.
+
 ## 0.6.0 — 2026-12-16
 
 **Upgrading.** Update `inkling`, then the Claude Code plugin. If you wired the hooks by hand, add the

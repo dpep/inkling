@@ -828,6 +828,103 @@ open https://x.atlassian.net/browse/ABC-12
 >>>>>
 touched ABC-12 <browse url>
 =====
+open -a Firefox "https://x.atlassian.net/browse/ABC-12?focusedCommentId=9"
+>>>>>
+touched ABC-12 <browse url>
+=====
+cd r && sudo open 'https://x.atlassian.net/browse/ABC-12'
+>>>>>
+touched ABC-12 <browse url>
+=====
+bash -c 'open https://x.atlassian.net/browse/ABC-12'
+>>>>>
+touched ABC-12 <browse url>
+=====
+curl -s --url=https://x.atlassian.net/browse/ABC-12
+>>>>>
+touched ABC-12 <browse url>
+=====
+git commit -m 'Fix the cart (https://x.atlassian.net/browse/ABC-12)'
+>>>>>
+nothing
+=====
+git commit -m https://x.atlassian.net/browse/ABC-12
+>>>>>
+nothing
+=====
+if A=$b git commit -am https://x.atlassian.net/browse/ABC-12; then make; fi
+>>>>>
+nothing
+=====
+git commit -m "$(cat <<'EOF'
+Fix the cart
+
+https://x.atlassian.net/browse/ABC-12
+EOF
+)"
+>>>>>
+nothing
+=====
+git commit -F - <<'EOF'
+Fixes https://x.atlassian.net/browse/ABC-12
+EOF
+>>>>>
+nothing
+=====
+cat > notes.md <<EOF
+open https://x.atlassian.net/browse/ABC-12
+EOF
+>>>>>
+nothing
+=====
+make test # see https://x.atlassian.net/browse/ABC-12
+>>>>>
+nothing
+=====
+echo 'see https://x.atlassian.net/browse/ABC-12 for more'
+>>>>>
+nothing
+=====
+curl -d '{"text":"https://x.atlassian.net/browse/ABC-12?x=1"}' https://example.com
+>>>>>
+nothing
+=====
+LINK=https://x.atlassian.net/browse/ABC-12 make test
+>>>>>
+nothing
+=====
+cat <<<https://x.atlassian.net/browse/ABC-12
+>>>>>
+nothing
+=====
+gh pr create --title x --body https://x.atlassian.net/browse/ABC-12
+>>>>>
+touched github.com/o/r#99 <gh pr create>
+said github.com/o/r#99 title=Some("x") text="x\n\nhttps://x.atlassian.net/browse/ABC-12"
+=====
+open -F https://x.atlassian.net/browse/ABC-12
+>>>>>
+touched ABC-12 <browse url>
+=====
+acli jira workitem view ABC-7 && acli jira workitem view https://x.atlassian.net/browse/ABC-12
+>>>>>
+touched ABC-7 <acli jira workitem>
+touched ABC-12 <acli jira workitem>
+=====
+acli jira workitem view https://x.atlassian.net/browse/ABC-12
+>>>>>
+touched ABC-12 <acli jira workitem>
+=====
+acli jira workitem comment create --key ABC-7 --body 'Same as https://x.atlassian.net/browse/ABC-12'
+>>>>>
+touched ABC-7 <acli jira workitem comment create>
+said ABC-7 title=None text="Same as https://x.atlassian.net/browse/ABC-12"
+=====
+acli jira workitem comment create --key ABC-7 --body https://x.atlassian.net/browse/ABC-12
+>>>>>
+touched ABC-7 <acli jira workitem comment create>
+said ABC-7 title=None text="https://x.atlassian.net/browse/ABC-12"
+=====
 gh pr view 7 -R o/r # look
 >>>>>
 touched github.com/o/r#7 <gh pr view>

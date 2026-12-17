@@ -72,6 +72,14 @@ pub(crate) fn command_name(word: &str) -> &str {
     word.rsplit('/').next().unwrap_or(word)
 }
 
+/// Whether a command's text begins with a reserved word or an assignment,
+/// which comes before the command word.
+pub(super) fn leads(text: &str) -> bool {
+    text.split_whitespace()
+        .next()
+        .is_some_and(|word| RESERVED.contains(&word) || is_assignment(word))
+}
+
 fn is_assignment(word: &str) -> bool {
     word.split_once('=').is_some_and(|(name, _)| {
         !name.is_empty()

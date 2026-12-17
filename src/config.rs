@@ -166,7 +166,8 @@ pub struct Serve {
     /// respawn.
     #[serde(deserialize_with = "duration", default = "d_serve_idle_after")]
     pub idle_after: Duration,
-    /// A cap, so a resident process eventually picks up a newer build.
+    /// How long one process runs before a fresh one takes over. A new build
+    /// is picked up sooner, when it is installed.
     #[serde(deserialize_with = "duration", default = "d_serve_max_lifetime")]
     pub max_lifetime: Duration,
 }
@@ -322,7 +323,22 @@ fn expand_env(raw: &str) -> Result<String, ConfigError> {
     Ok(out)
 }
 
-/// humantime's parse, with an `expecting` that tells a bare number what it's
+/// The longest duration anything accepts. Adding more than a date can hold to
+/// one panics, and nobody waits a century.
+const LONGEST: Duration = Duration::from_secs(31_557_600 * 100);
+
+/// A duration from a person, on the command line or in the config: one every
+/// date can be moved by.
+pub fn parse_duration(raw: &str) -> Result<Duration, String> {
+    match humantime::parse_duration(raw) {
+        Ok(duration) if duration > LONGEST => Err("too long; at most 100 years".into()),
+        // Past what humantime itself can hold, and its own words don't say so.
+        Err(humantime::DurationError::NumberOverflow) => Err("too long; at most 100 years".into()),
+        parsed => parsed.map_err(|e| e.to_string()),
+    }
+}
+
+/// `parse_duration`, with an `expecting` that tells a bare number what it's
 /// missing — `5` reads as seconds to a person and as nothing to humantime.
 fn duration<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Duration, D::Error> {
     struct Visitor;
@@ -332,7 +348,7 @@ fn duration<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Duratio
             f.write_str("a duration with a unit, e.g. 5s or 2m")
         }
         fn visit_str<E: serde::de::Error>(self, raw: &str) -> Result<Duration, E> {
-            humantime::parse_duration(raw).map_err(|e| E::custom(format!("{raw:?}: {e}")))
+            parse_duration(raw).map_err(|e| E::custom(format!("{raw:?}: {e}")))
         }
     }
     deserializer.deserialize_str(Visitor)
@@ -391,6 +407,15 @@ mod tests {
 
     fn error(raw: &str) -> String {
         parse(raw).expect_err("should be rejected").to_string()
+    }
+
+    #[test]
+    fn a_duration_no_date_can_hold_is_refused() {
+        for key in ["interval", "idle_after", "max_lifetime"] {
+            let message = error(&format!("[serve]\n{key} = \"300000years\""));
+            assert!(message.contains("too long"), "{key}: {message}");
+            assert!(parse(&format!("[serve]\n{key} = \"100years\"")).is_ok());
+        }
     }
 
     #[test]
