@@ -20,6 +20,8 @@ alone and says so. Update every copy of `inkling` on the machine before running 
   it keeps, which is three days'.
 - **A duration too long for a date is refused** instead of crashing: `watch --ttl`, `wait --timeout`,
   `recall --since` and the config's durations take at most 100 years.
+- **A crash while reading one source no longer leaves a server that looks healthy and never reads it
+  again.** It is logged as an error, and the server ends and is replaced.
 
 ## 0.6.0 — 2026-12-16
 

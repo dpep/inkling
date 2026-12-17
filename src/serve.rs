@@ -20,6 +20,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::ffi::{OsStr, OsString};
 use std::os::unix::process::CommandExt;
+use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -28,6 +29,10 @@ use std::time::Duration;
 /// A failing tick is usually a failing dependency; capped low so recovery is
 /// still prompt once it comes back.
 const MAX_BACKOFF_FACTOR: u32 = 8;
+
+/// How long a server must have run before one that ends in a panic is replaced
+/// at once, and so the least time between two such replacements.
+const LASTED: Duration = Duration::from_secs(600);
 
 #[derive(Debug, thiserror::Error)]
 pub enum ServeError {
@@ -202,6 +207,8 @@ pub enum Exit {
     /// A newer build wrote the store, but this one's executable is unchanged:
     /// a stale binary, or a downgrade. Handing off would start itself again.
     Superseded,
+    /// A worker panicked, so one source would never be read again.
+    Panicked,
 }
 
 impl Exit {
@@ -212,6 +219,7 @@ impl Exit {
             Exit::Signalled => "signalled",
             Exit::Replaced => "replaced",
             Exit::Superseded => "superseded",
+            Exit::Panicked => "panicked",
         }
     }
 }
@@ -232,9 +240,15 @@ impl Report {
     /// Whether to start a successor rather than leave it to the next hook.
     /// Only for the exits that are about the process, or that work arrived
     /// during: an idle session fires no hooks, so standing down with work left
-    /// is a silence.
+    /// is a silence. After a panic, only from a server that had lasted: one
+    /// that panics as it starts would start the next for ever.
     pub fn hands_off(&self) -> bool {
-        self.busy && matches!(self.exit, Exit::Replaced | Exit::MaxLifetime | Exit::Idle)
+        self.busy
+            && match self.exit {
+                Exit::Replaced | Exit::MaxLifetime | Exit::Idle => true,
+                Exit::Panicked => self.uptime >= LASTED,
+                Exit::Signalled | Exit::Superseded => false,
+            }
     }
 }
 
@@ -500,6 +514,7 @@ impl Serve<'_> {
 
         let done = AtomicBool::new(false);
         let woken: Vec<_> = self.beside.iter().map(|_| AtomicBool::new(false)).collect();
+        let panicked = AtomicBool::new(false);
         let exit = std::thread::scope(|scope| {
             for (worker, woken) in self.beside.iter().zip(&woken) {
                 let beside = Beside {
@@ -508,7 +523,17 @@ impl Serve<'_> {
                     woken,
                     doorbell: &self.config.doorbell,
                 };
-                scope.spawn(move || worker(&beside));
+                let panicked = &panicked;
+                scope.spawn(move || {
+                    // What it leaves half done is this process's alone: the
+                    // server ends, and the store is written whole or not at all.
+                    let ran = std::panic::catch_unwind(AssertUnwindSafe(|| worker(&beside)));
+                    if let Err(payload) = ran {
+                        tracing::error!(panicked = message(&*payload), "a server worker panicked");
+                        panicked.store(true, Ordering::Relaxed);
+                        beside.wake();
+                    }
+                });
             }
             let _finished = Finished(&done);
             loop {
@@ -564,6 +589,10 @@ impl Serve<'_> {
                 }
                 self.write_status(&record);
 
+                // After the tick, which delivered what the workers recorded.
+                if panicked.load(Ordering::Relaxed) {
+                    break Exit::Panicked;
+                }
                 if let Some(idle_since) = idle_since
                     && since(idle_since, now) >= self.config.idle_after
                 {
@@ -670,6 +699,15 @@ fn atomically(path: &Path, record: &Record) -> std::io::Result<()> {
     let temp = path.with_extension("tmp");
     std::fs::write(&temp, serde_json::to_string_pretty(record)?)?;
     std::fs::rename(&temp, path)
+}
+
+/// What a panic said, for the log: a server has no stderr.
+fn message(payload: &(dyn std::any::Any + Send)) -> &str {
+    payload
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| payload.downcast_ref::<&str>().copied())
+        .unwrap_or("no message")
 }
 
 /// What identifies one build of the binary at `path`: a rename over it changes
@@ -1357,6 +1395,43 @@ mod tests {
             panic!("stood down")
         };
         assert_eq!(report.exit, Exit::Idle, "a worker slept through the loop");
+    }
+
+    #[test]
+    fn a_worker_that_panics_ends_the_server() {
+        // Serving on looked healthy to `status` and to every hook, and read
+        // nothing more from that source.
+        let scratch = Scratch::new("beside-panicked");
+        let clock = FixedClock::at("2026-09-20T12:00:00Z");
+        let stopped = AtomicBool::new(false);
+        let broken = |_: &Beside| panic!("a worker fell over");
+        let fine = |beside: &Beside| {
+            while !beside.stopping() {
+                beside.nap(Duration::from_secs(60));
+            }
+            stopped.store(true, Ordering::Relaxed);
+        };
+        let outcome = Serve {
+            config: scratch.config(),
+            work: &|| Ok(Pulse::Busy.into()),
+            clock: &clock,
+            sleeper: &Walled(&clock),
+            shutdown: &Never,
+            beside: &[&broken, &fine],
+        }
+        .run()
+        .expect("served");
+        let Outcome::Served(report) = outcome else {
+            panic!("stood down")
+        };
+        assert_eq!(report.exit, Exit::Panicked);
+        assert!(report.busy && !report.hands_off(), "it had only just begun");
+        assert!(stopped.load(Ordering::Relaxed), "the other worker ended");
+        let lasted = Report {
+            uptime: LASTED,
+            ..report
+        };
+        assert!(lasted.hands_off(), "an idle session fires no hook");
     }
 
     #[test]

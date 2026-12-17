@@ -389,6 +389,15 @@ running server notices within a second rather than at its next wake.
   a loop. A successor can't immediately hand off again: its build and its
   start time are its own.
 
+- **A worker that panics ends the server**, which would otherwise look healthy
+  while one source was never read. The panic is logged at error (`a server
+  worker panicked`), the tick delivers what was already recorded, and the
+  server exits `panicked`. One that had run 10 minutes (`LASTED`) hands off at
+  once, so a rare bad answer costs an idle session only the gap. A younger one
+  doesn't: its successor would most likely panic the same way. The next session
+  to start, or tool call that touches something to watch, starts a server;
+  until then a prompt reads GitHub and Jira itself.
+
 ```
 a new build was installed; standing down for it executable=…/inkling
 serve finished reason="replaced" uptime_seconds=3 ticks=2 …
