@@ -154,13 +154,18 @@ pub fn aggregate(observations: &[Observation]) -> Option<State> {
 
 /// Judge a full set of observations against the condition.
 ///
-/// All references must satisfy it. `baseline` is the aggregate the wait
-/// started from, which only `Changed` consults — everything else is a
-/// statement about where things are, not about where they were.
+/// All references must satisfy it, except `Changed`, which any one moving
+/// does. `baseline` is where the wait started from, which only `Changed`
+/// consults — everything else is a statement about where things are, not
+/// about where they were.
 ///
 /// An empty set is `Pending` and never resolves — the caller rejects that
 /// earlier, where it can say something useful about it.
-pub fn resolve(until: Until, observations: &[Observation], baseline: Option<State>) -> Resolution {
+pub fn resolve(
+    until: Until,
+    observations: &[Observation],
+    baseline: Option<&[Observation]>,
+) -> Resolution {
     if observations.is_empty() {
         return Resolution::Pending;
     }
@@ -180,11 +185,22 @@ pub fn resolve(until: Until, observations: &[Observation], baseline: Option<Stat
                 // Nothing follows Merged, and Inkling treats Closed as
                 // finished too — so an unchanged terminal reference is not
                 // slow news, it's the end of the story.
-                Until::Changed => match baseline {
-                    Some(was) if was != aggregate => Resolution::Met,
-                    _ if aggregate.is_terminal() => Resolution::Precluded,
-                    _ => Resolution::Pending,
-                },
+                // Of each, not the aggregate: one closed reference pins that.
+                Until::Changed => {
+                    let moved = |now: &Observation| {
+                        baseline.is_some_and(|was| {
+                            was.iter()
+                                .any(|was| was.reference == now.reference && was.state != now.state)
+                        })
+                    };
+                    if observations.iter().any(moved) {
+                        Resolution::Met
+                    } else if observations.iter().all(|o| o.state.is_terminal()) {
+                        Resolution::Precluded
+                    } else {
+                        Resolution::Pending
+                    }
+                }
                 // Not the aggregate: one closed reference makes that terminal.
                 Until::Done => match observations.iter().all(|o| o.state.is_terminal()) {
                     true => Resolution::Met,
@@ -410,7 +426,11 @@ mod tests {
         // goes. Approval, merge, close, or a draft opening all count.
         for now in [State::Approved, State::Merged, State::Closed, State::Open] {
             assert_eq!(
-                resolve(Until::Changed, &[seen(1, now)], Some(State::Draft)),
+                resolve(
+                    Until::Changed,
+                    &[seen(1, now)],
+                    Some(&[seen(1, State::Draft)])
+                ),
                 Resolution::Met,
                 "draft -> {now} is a change"
             );
@@ -420,7 +440,11 @@ mod tests {
     #[test]
     fn changed_is_pending_while_nothing_moves() {
         assert_eq!(
-            resolve(Until::Changed, &[seen(1, State::Open)], Some(State::Open)),
+            resolve(
+                Until::Changed,
+                &[seen(1, State::Open)],
+                Some(&[seen(1, State::Open)])
+            ),
             Resolution::Pending
         );
     }
@@ -432,7 +456,7 @@ mod tests {
         // timeout to reach the same conclusion.
         for done in [State::Merged, State::Closed] {
             assert_eq!(
-                resolve(Until::Changed, &[seen(1, done)], Some(done)),
+                resolve(Until::Changed, &[seen(1, done)], Some(&[seen(1, done)])),
                 Resolution::Precluded,
                 "{done} has no next step"
             );
@@ -449,14 +473,19 @@ mod tests {
     }
 
     #[test]
-    fn changed_watches_the_aggregate_not_any_one_reference() {
-        // Two references, one moves: the group's minimum moved, so the wait
-        // is over. Same fold as everything else.
-        let before = aggregate(&[seen(1, State::Open), seen(2, State::Approved)]);
-        assert_eq!(before, Some(State::Open));
-
-        let after = [seen(1, State::Approved), seen(2, State::Approved)];
-        assert_eq!(resolve(Until::Changed, &after, before), Resolution::Met);
+    fn changed_is_any_one_reference_moving_whatever_the_others_hold_at() {
+        for pinned in [State::Closed, State::Draft] {
+            let before = [seen(1, pinned), seen(2, State::Open)];
+            let changed = |now| {
+                resolve(
+                    Until::Changed,
+                    &[seen(1, pinned), seen(2, now)],
+                    Some(&before),
+                )
+            };
+            assert_eq!(changed(State::Open), Resolution::Pending, "{pinned}");
+            assert_eq!(changed(State::Merged), Resolution::Met, "{pinned}");
+        }
     }
 
     #[test]

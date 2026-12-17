@@ -6,7 +6,7 @@
 //! poller (docs/waiting.md, W3) differ only in what is passed in.
 
 use crate::domain::model::Reference;
-use crate::domain::wait::{Observation, Resolution, Until, aggregate, resolve};
+use crate::domain::wait::{Observation, Resolution, Until, resolve};
 use crate::ports::{Clock, Observer, ProviderError, RefError, Sleeper};
 use std::time::Duration;
 
@@ -101,7 +101,7 @@ impl Wait<'_> {
         let mut last = Vec::new();
         // Where this wait started, set by the first complete reading.
         // `--until changed` measures against it; nothing else looks.
-        let mut baseline = None;
+        let mut baseline: Option<Vec<Observation>> = None;
 
         self.sleeper.sleep(self.settle.min(self.timeout));
 
@@ -139,8 +139,8 @@ impl Wait<'_> {
                     // Before judging, not after: a pull request that is
                     // already finished should say so on the first poll
                     // rather than sit out an interval to discover it.
-                    baseline = baseline.or_else(|| aggregate(&last));
-                    let outcome = match resolve(self.until, &last, baseline) {
+                    baseline.get_or_insert_with(|| last.clone());
+                    let outcome = match resolve(self.until, &last, baseline.as_deref()) {
                         Resolution::Met => Some(Outcome::Met),
                         Resolution::Precluded => Some(Outcome::Precluded),
                         Resolution::Pending => None,

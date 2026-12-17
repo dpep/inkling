@@ -113,9 +113,10 @@ inkling wait <pr>... [--until changed|merged|approved|open|draft|done|checks] [-
 
 - `--until changed`, the default, resolves on the first move in any direction
   from where the wait began. It is the one condition that needs no guess
-  about what comes next, which is why it is the default. Something already
-  merged or closed has nothing left to change, so it resolves precluded at
-  once rather than waiting out the timeout.
+  about what comes next, which is why it is the default. Any one of several
+  moving is enough, unlike every other condition. Something already merged or
+  closed has nothing left to change, so once all of them are, it resolves
+  precluded rather than waiting out the timeout.
 - `--until <state>` means "reached **at least** `<state>`." `State` is an
   ordered enum whose declaration order is the ordering, so this predicate is
   `observed >= threshold` — nearly free. `--until merged` is `>= Merged`,

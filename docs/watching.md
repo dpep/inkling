@@ -934,9 +934,10 @@ tool call:
   output is not read: `UTF-8`, `SHA-256` and `CVE-2024` are all issue keys by
   shape. `gh pr list` is excluded because it names everybody's pull requests,
   not the caller's.
-  Output is read only for the kind of link its verb prints, and an issue link
-  only alone on its line, as `gh` prints one: compilers and package managers
-  cite issues in their own warnings.
+  Output is read only for the kind of link its verb prints, and only where one
+  is alone on its line, as `gh` prints it and a remote does behind `remote:`:
+  compilers, changelogs and commit messages cite others in prose. A pull
+  request just made counts anywhere, as in `echo "PR: $url"`.
 
 **Only commands the shell runs.** Agents quote commands all the time — in a
 script's arguments, a JSON payload, a heredoc — and a quoted `gh pr comment

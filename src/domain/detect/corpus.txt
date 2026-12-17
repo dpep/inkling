@@ -1546,7 +1546,6 @@ cat log.txt; gh pr merge 5 -R o/r
 see https://github.com/o/r/pull/31
 >>>>>
 touched github.com/o/r#5 <gh pr merge>
-touched github.com/o/r#31 <gh pr view>
 acted State #5 in Some("o/r")
 =====
 gh pr merge https://github.com/o/r/pull/10 --squash && gh pr list --json url

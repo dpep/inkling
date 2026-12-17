@@ -114,6 +114,14 @@ pub(crate) fn inside_bridge(marker: Option<std::ffi::OsString>) -> bool {
     marker.is_some_and(|value| !value.is_empty())
 }
 
+/// Send panics to the log, with where they happened. A server has no stderr,
+/// and a hook's is noise in somebody's transcript.
+pub(crate) fn log_panics() {
+    std::panic::set_hook(Box::new(|panicked| {
+        tracing::error!(%panicked, "panicked");
+    }));
+}
+
 /// Run a hook, and cost the calling session nothing whatever happens.
 ///
 /// A hook's exit code is a decision in Claude Code's protocol, not a status: 2
@@ -122,11 +130,7 @@ pub(crate) fn inside_bridge(marker: Option<std::ffi::OsString>) -> bool {
 /// failures the body below never gets to see — a config that won't parse, and a
 /// panic.
 pub(crate) fn swallowing(event: HookEvent, run: impl FnOnce() -> Result<(), String>) -> i32 {
-    // The default hook writes to stderr, which is noise in somebody's
-    // transcript; whoever is debugging this is reading the log.
-    std::panic::set_hook(Box::new(|panicked| {
-        tracing::error!(%panicked, "panicked");
-    }));
+    log_panics();
     let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
     let _ = std::panic::take_hook();
 

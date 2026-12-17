@@ -235,6 +235,9 @@ pub struct Seen {
     pub standing: Standing,
     #[serde(default)]
     pub title: String,
+    /// A GitHub issue rather than a pull request: `Event::issue`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub issue: bool,
 }
 
 /// What one pass of garbage collection dropped, so the log can say why the
@@ -845,6 +848,7 @@ impl Watches {
                 at: observed_at,
                 standing: read.standing,
                 title: sighting.title.clone(),
+                issue: sighting.issue,
             });
             if finished {
                 self.watches.remove(&key);
@@ -877,8 +881,13 @@ impl Watches {
             self.last_seq += 1;
             tracing::info!(reference = %reference, seq = self.last_seq, "watch gone");
             let ended = Transition::new(Axis::of(&watch.reference), "watched", "gone");
+            let (title, issue) = watch
+                .seen
+                .map(|seen| (seen.title, seen.issue))
+                .unwrap_or_default();
             fresh.push(Event {
-                title: watch.seen.map(|seen| seen.title).unwrap_or_default(),
+                title,
+                issue,
                 audience: watch.owners,
                 ..Event::new(self.last_seq, observed_at, watch.reference, ended)
             });
@@ -2494,6 +2503,7 @@ mod tests {
                      at: _,
                      standing: _,
                      title: _,
+                     issue: _,
                  }| (),
             );
             let _ = head.map(|crate::domain::watch::Head { repo: _, branch: _ }| ());
@@ -3304,5 +3314,20 @@ mod tests {
         );
         let merged = watches.record(&[(pr(3), seen_pull(State::Merged, None))], minutes(3));
         assert_eq!(merged[0].receipt_for, ["s-1".to_string()].into());
+    }
+
+    #[test]
+    fn an_issue_that_is_gone_is_still_an_issue() {
+        let mut watches = watching(State::Open);
+        let issue = Sighting {
+            issue: true,
+            ..seen_pull(State::Open, None)
+        };
+        watches.record(&[(pr(3), issue)], now());
+        let gone: Vec<_> = (0..GONE_AFTER)
+            .flat_map(|_| watches.gone(&[pr(3)], now()))
+            .collect();
+        assert_eq!(gone.len(), 1);
+        assert!(gone[0].issue);
     }
 }
