@@ -1,12 +1,12 @@
 ---
 name: inkling
-description: Find out when a pull request, Jira issue, Slack message or Slack channel changes, without polling. Use after opening or pushing to a PR, when blocked on CI / review / merge, when waiting on a Jira issue to move or a reply in Slack, or when a message starting "inkling:" arrives in the session. Replaces `gh pr checks` / `gh pr view` polling loops and `sleep`-and-retry. Also use to answer questions about past work — "what was that PR we worked on the other day?", "what was I doing yesterday?", "wasn't Sarah talking about web services?" — with `inkling recall`. Covers `inkling watch`, `inkling events`, `inkling wait`, `inkling recall`, and what to do when news arrives.
+description: Find out when a pull request, GitHub issue, Jira issue, Slack message or Slack channel changes, without polling. Use after opening or pushing to a PR, when blocked on CI / review / merge, when waiting on an issue to move or close or a reply in Slack, or when a message starting "inkling:" arrives in the session. Replaces `gh pr checks` / `gh pr view` polling loops and `sleep`-and-retry. Also use to answer questions about past work — "what was that PR we worked on the other day?", "what was I doing yesterday?", "wasn't Sarah talking about web services?" — with `inkling recall`. Covers `inkling watch`, `inkling events`, `inkling wait`, `inkling recall`, and what to do when news arrives.
 ---
 
 # inkling
 
-`inkling` watches GitHub pull requests, Jira issues, Slack messages and Slack
-channels, and tells you when they move: CI went red, a PR was approved or
+`inkling` watches GitHub pull requests and issues, Jira issues, Slack messages
+and Slack channels, and tells you when they move: CI went red, a PR was approved or
 merged, an issue changed status, someone replied or reacted. It only observes;
 what to do about the news is your call.
 
@@ -15,7 +15,8 @@ one of the two below.
 
 ## Blocked on it now: `wait`
 
-Run it as a background task; its exit wakes you. Pull requests only.
+Run it as a background task; its exit wakes you. Pull requests, or a
+GitHub issue with `--until done`.
 
 ```sh
 inkling wait --until checks <pr>        # CI finished: exit 0 green, 3 red
@@ -30,7 +31,7 @@ them must get there. `--json` for a script.
 ## Care about it, but have other work: `watch`
 
 ```sh
-inkling watch github.com/owner/repo#12   # or a PR URL
+inkling watch github.com/owner/repo#12   # a PR or issue, or its URL
 inkling watch PROJ-123                   # Jira: a key or a browse URL
 inkling watch https://acme.slack.com/archives/C0123ABCD/p1786596050245879   # a Slack message
 inkling watch '#incidents' --ttl 7d      # a whole Slack channel (quote the #)
@@ -39,13 +40,15 @@ inkling unwatch <ref>
 ```
 
 `watch` registers and returns. Watches expire after 72h (`--ttl`), and a PR
-that is merged or closed, or an issue that is Done, stops being read. Watches
+that is merged or closed, or an issue that is closed or Done, stops being read. Watches
 belong to the session that made them, so you hear only about your own.
 
 Most watches happen without you. A hook watches:
 
 - any PR you touch with `gh pr create|view|checks|ready|merge|edit|comment|review`,
   named by URL or by number with `--repo`/`-R` (a bare number isn't enough);
+- any GitHub issue you touch with `gh issue create|view|edit|comment|reopen`,
+  named the same ways;
 - the open PRs whose head is a branch you `git push` (not `--dry-run`);
 - any Jira issue you pass to `acli jira workitem …`;
 - a Slack message you post with the Slack MCP send tool, for replies and
@@ -87,6 +90,7 @@ Look the command up here instead of working out what happened:
 | line | read it with |
 | --- | --- |
 | `host/o/r#n \| N comments from …` | `gh pr view n --repo host/o/r --comments` |
+| `host/o/r#n (issue) \| N comments from …` | `gh issue view n --repo host/o/r --comments` |
 | `…, K on a line` / `K on lines`, K = N | `gh api --hostname host --paginate repos/o/r/pulls/n/comments` (oldest first; new at the end) |
 | the same, K < N | both of the above: neither shows everything |
 | `host/o/r#n \| checks … → failure: … (job ID)` | `gh api --hostname host repos/o/r/actions/jobs/ID/logs` |
@@ -100,7 +104,7 @@ A job's log is ready as soon as that job ends. Don't swap in `gh run view
 
 What this session did itself is a receipt, not news: its Slack replies and
 reactions, and the merges, closes, approvals and Jira transitions it ran
-(`gh pr merge`, `acli jira workitem transition`). Receipts wait in
+(`gh pr merge`, `gh issue close`, `acli jira workitem transition`). Receipts wait in
 `inkling events` rather than arriving as a turn. `gh pr merge --auto` is the
 exception: that merge is pushed when it lands. The user answering from their
 phone under the same Slack account is news.

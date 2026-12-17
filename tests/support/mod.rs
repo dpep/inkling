@@ -281,10 +281,12 @@ fn listen(socket: &Path) -> Arc<Mutex<Vec<String>>> {
     heard
 }
 
-/// GitHub's GraphQL endpoint, where every pull request stands the same.
+/// GitHub's GraphQL endpoint, where every pull request stands the same, or
+/// every number is an issue.
 pub struct GitHub {
     url: String,
     merged: Arc<AtomicBool>,
+    issue: Arc<Mutex<Option<Value>>>,
     hangs: Arc<AtomicBool>,
     hanging: Arc<AtomicUsize>,
 }
@@ -295,11 +297,13 @@ impl GitHub {
         let github = Self {
             url: format!("http://{}/graphql", listener.local_addr().unwrap()),
             merged: Default::default(),
+            issue: Default::default(),
             hangs: Default::default(),
             hanging: Default::default(),
         };
-        let (merged, hangs, hanging) = (
+        let (merged, issue, hangs, hanging) = (
             github.merged.clone(),
+            github.issue.clone(),
             github.hangs.clone(),
             github.hanging.clone(),
         );
@@ -312,7 +316,12 @@ impl GitHub {
                     hanging.store(held.len(), Ordering::SeqCst);
                     continue;
                 }
-                let body = answer(&query, merged.load(Ordering::SeqCst)).to_string();
+                let item = issue
+                    .lock()
+                    .unwrap()
+                    .clone()
+                    .unwrap_or_else(|| pull_request(merged.load(Ordering::SeqCst)));
+                let body = answer(&query, &item).to_string();
                 let _ = write!(
                     stream,
                     "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
@@ -326,6 +335,27 @@ impl GitHub {
     /// Somebody else merges.
     pub fn merge(&self) {
         self.merged.store(true, Ordering::SeqCst);
+    }
+
+    /// Every number is an issue: open, or closed by `closed`, with a comment
+    /// from each of `comments`.
+    pub fn issue(&self, closed: Option<&str>, comments: &[&str]) {
+        let user = |login: &str| json!({"__typename": "User", "login": login});
+        let nodes: Vec<_> = comments
+            .iter()
+            .enumerate()
+            .map(|(i, who)| {
+                let at = format!("2026-12-16T12:00:{i:02}Z");
+                json!({"id": format!("IC_{i}"), "createdAt": at, "author": user(who)})
+            })
+            .collect();
+        *self.issue.lock().unwrap() = Some(json!({
+            "issueState": if closed.is_some() { "CLOSED" } else { "OPEN" },
+            "stateReason": closed.map(|_| "NOT_PLANNED"),
+            "title": "an issue",
+            "comments": {"totalCount": nodes.len(), "nodes": nodes},
+            "closing": {"nodes": closed.map(|who| json!({"actor": user(who)})).into_iter().collect::<Vec<_>>()},
+        }));
     }
 
     /// From now on, GitHub accepts a request and doesn't answer.
@@ -355,16 +385,20 @@ fn request(stream: &mut TcpStream) -> String {
     String::from_utf8_lossy(&body).into_owned()
 }
 
-/// The query aliases each pull request `r0`, `r1`, …
-fn answer(query: &str, merged: bool) -> Value {
+fn pull_request(merged: bool) -> Value {
+    json!({
+        "isDraft": false,
+        "state": if merged { "MERGED" } else { "OPEN" },
+        "mergedBy": merged.then(|| json!({"__typename": "User", "login": "teammate"})),
+        "title": "a pull request",
+    })
+}
+
+/// The query aliases each reference `r0`, `r1`, …
+fn answer(query: &str, item: &Value) -> Value {
     let mut data = json!({"viewer": {"__typename": "User", "login": "me"}});
     for i in (0..).take_while(|i| query.contains(&format!("r{i}:"))) {
-        data[format!("r{i}")] = json!({"pullRequest": {
-            "isDraft": false,
-            "state": if merged { "MERGED" } else { "OPEN" },
-            "mergedBy": merged.then(|| json!({"__typename": "User", "login": "teammate"})),
-            "title": "a pull request",
-        }});
+        data[format!("r{i}")] = json!({ "pullRequest": item });
     }
     json!({ "data": data })
 }

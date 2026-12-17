@@ -56,6 +56,36 @@ fn every_move_on_a_line_that_then_failed_is_the_sessions_own() {
 }
 
 #[test]
+fn a_teammate_s_comment_and_close_of_an_issue_are_news() {
+    let world = World::new("issue");
+    world.github.issue(None, &["me"]);
+    world.inkling(&["watch", "o/r#7"], "");
+
+    world.github.issue(None, &["me", "teammate"]);
+    world.told("o/r#7 (issue) | 1 comment from @teammate");
+    world.github.issue(Some("teammate"), &["me", "teammate"]);
+    world.told("o/r#7 (issue) | state open → closed as not planned by @teammate");
+
+    let events = world.inkling(&["events", "--json", "--since", "s1:0"], "");
+    assert!(events.contains("gh issue view 7"), "{events}");
+}
+
+#[test]
+fn a_session_s_own_close_of_an_issue_is_not_news_to_it() {
+    let world = World::new("own-close");
+    world.github.issue(None, &[]);
+    world.inkling(&["watch", "o/r#7"], "");
+
+    let command = "gh issue close 7 -R o/r --reason 'not planned'";
+    world.starts(command);
+    world.github.issue(Some("me"), &[]);
+    world.ends(command);
+    let events = world.read_until(1);
+    assert!(events[0].receipt_for.contains(SESSION), "{events:?}");
+    assert_eq!(world.pushed(), "");
+}
+
+#[test]
 fn jira_news_does_not_wait_for_github() {
     let world = World::new("gh-hangs");
     world.issue("AI-1", "To Do");

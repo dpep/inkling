@@ -2,7 +2,8 @@
 
 [![CI](https://github.com/dpep/inkling/actions/workflows/rust.yml/badge.svg)](https://github.com/dpep/inkling/actions/workflows/rust.yml)
 
-Tells a Claude Code session when a pull request, Jira issue or Slack message it cares about changes.
+Tells a Claude Code session when a pull request, GitHub or Jira issue, or Slack message it cares
+about changes.
 
 Think inotify or watchman, but for things that live on someone else's server. CI goes red or
 green, a reviewer approves, a pull request merges, a Jira issue moves column, somebody replies to
@@ -150,7 +151,7 @@ killed waiter is taken over, and every wait expires at the deadline its `--timeo
 `watch` doesn't block. It registers interest and returns; `events` tells you later what changed.
 
 ```sh
-inkling watch you/repo#42 AI-123    # a pull request and a Jira issue
+inkling watch you/repo#42 AI-123    # a pull request or GitHub issue, and a Jira issue
 inkling watch https://acme.slack.com/archives/C0123ABCD/p1786596050245879
 inkling watch '#incidents' --ttl 7d  # a whole Slack channel
 inkling watch you/repo#42 --ttl 2h  # default is 72h
@@ -181,14 +182,15 @@ An event is a transition, never a snapshot. A watch's first reading sets a basel
 nothing: you just asked about it, so where it sits is not news.
 
 A watch ends in one of two ways. Whatever it watches can finish — a pull request merges or
-closes, a Jira issue reaches Done, a Slack message is deleted (`watched → gone`) — and the watch
+closes, an issue closes or reaches Done, a Slack message is deleted (`watched → gone`) — and the watch
 stops after that last event. Otherwise it expires at its TTL. Nothing else cleans up.
 
-### Naming a pull request
+### Naming a pull request or issue
 
 `watch`, `wait` and `unwatch` take the same forms:
 
-- A URL, `github.com/owner/repo#12`, or `owner/repo#12` names a pull request completely.
+- A URL, `github.com/owner/repo#12`, or `owner/repo#12` names a pull request or GitHub
+  issue completely. The two share their numbers, so inkling finds out which it is.
 - `repo#12`, `#12`, or a bare `12` is filled in from what's already watched, and must match
   exactly one. Ambiguity is an error, not a guess.
 
@@ -208,6 +210,19 @@ An edited comment isn't new, so a coverage bot rewriting its comment on every pu
 and a deleted one is never news. Comments only you wrote are in `events` but aren't pushed. An
 approval that moves the state is said once, on `state`; one that doesn't (a second approval still
 required) arrives as a comment if it has a body.
+
+### What a GitHub issue reports
+
+`state`, which is open or closed, with the reason and who closed it; and `comments`, as above. Its
+lines say `(issue)`:
+
+```
+inkling: github.com/dpep/inkling#9 (issue) | state open → closed as not planned by @alice
+```
+
+Closing ends the watch, so a later reopening isn't reported; `gh issue reopen` watches it again.
+An issue never merges and has no checks, so `inkling wait --until merged` (or `checks`) on one exits
+3 at once, and `--until done` waits for it to close.
 
 ### Slack messages
 
@@ -374,7 +389,8 @@ argument doesn't, nor does one in a heredoc or a comment.
   given first with its repository: `gh pr view 33 --repo you/repo` or `-R github.com/you/repo 33`.
   A bare `gh pr view 33` doesn't, since which repository gh means depends on the checkout. A link
   in a `--body`, `--title` or `--subject` doesn't count either: it names some other pull request.
-- `gh pr list` is not read at all: it names everybody's.
+- `gh issue create|view|edit|comment|reopen`, by the same rules.
+- `gh pr list` and `gh issue list` are not read at all: they name everybody's.
 - `acli jira workitem`: a Jira key only where it is an argument. Never a key-shaped word in
   output, where `UTF-8`, `SHA-256` and `CVE-2024` all qualify.
 - A Jira browse URL that is an argument by itself: `open https://you.atlassian.net/browse/AI-123`.
@@ -388,8 +404,8 @@ argument doesn't, nor does one in a heredoc or a comment.
   conversation it watches isn't news to it.
 - The Slack react tool (`mcp__claude_ai_Slack__slack_add_reaction`): watches nothing, but records
   the reaction, so the next reading of that message doesn't push the session its own emoji.
-- `gh pr merge|close|reopen|ready` and `gh pr review --approve|--request-changes`, and `acli jira
-  workitem transition --key …`: recorded as the session's own on the one watch of its they name (a
+- `gh pr merge|close|reopen|ready`, `gh pr review --approve|--request-changes`, `gh issue
+  close|reopen`, and `acli jira workitem transition --key …`: recorded as the session's own on the one watch of its they name (a
   URL, a number, a head branch, or no argument for the branch checked out), so the session isn't
   pushed the merge or transition it just made. It is still in `inkling events`; everyone else
   watching is told. `gh pr merge --auto` records nothing: that merge happens later.

@@ -21,8 +21,8 @@ use hook::{hook, inside_bridge, swallowing};
 #[command(
     name = "inkling",
     version,
-    about = "Tell an agent when a pull request, Jira issue or Slack message it cares about changes.",
-    long_about = "Watches GitHub pull requests, Jira issues, and Slack messages and channels, \
+    about = "Tell an agent when a pull request, issue or Slack message it cares about changes.",
+    long_about = "Watches GitHub pull requests and issues, Jira issues, and Slack messages and channels, \
 and reports each transition once: checks going red or green, an approval, a merge, a status \
 change, a reply.\n\n\
 `wait` blocks until a pull request gets somewhere; `watch` and `events` register \
@@ -135,12 +135,12 @@ enum Command {
     /// last looked, polling first if its readings have gone stale.
     ///
     /// With no arguments, lists what is being watched. A watch ends when what
-    /// it watches finishes — a pull request merged or closed, an issue done —
+    /// it watches finishes — a pull request merged or closed, an issue closed or done —
     /// or can no longer be found, or at its `--ttl`, whichever comes first.
     Watch {
-        /// Pull requests — a URL, `owner/repo#12`, or a shorter form matching
-        /// something watched — and Jira issues, as a key like `AI-123` or a
-        /// browse URL. Slack: a message's permalink, or a whole channel as
+        /// Pull requests and GitHub issues — a URL, `owner/repo#12`, or a
+        /// shorter form matching something watched — and Jira issues, as a key
+        /// like `AI-123` or a browse URL. Slack: a message's permalink, or a whole channel as
         /// `#name`, its id, or its link.
         targets: Vec<String>,
         /// Stop watching after this long, e.g. 2h, 24h, 7d, 30d. A standing
@@ -244,7 +244,7 @@ enum Command {
     Recall {
         /// Words to look for in titles, keys and what a session wrote. Any
         /// may match; parts of words do too, case-insensitively. A link to a
-        /// pull request or Slack message finds it. None lists by time.
+        /// pull request, issue or Slack message finds it. None lists by time.
         words: Vec<String>,
         /// Only what moved at or after this: a duration back from now
         /// (`2d`, `6h`), `today`, `yesterday`, a date or an RFC 3339 time.
@@ -1289,7 +1289,7 @@ fn complete(
 ) -> Result<inkling::domain::model::Reference, String> {
     match (owner, repo) {
         (Some(owner), Some(repo)) => match hosts.first() {
-            Some(host) => Ok(inkling::domain::model::Reference::pull_request(
+            Some(host) => Ok(inkling::domain::model::Reference::github(
                 host, &owner, &repo, number,
             )),
             None => Err(format!(
@@ -2456,6 +2456,7 @@ fn event_json(owner: &str, event: &inkling::domain::watch::Event) -> serde_json:
         "from": event.from,
         "to": event.to,
         "title": event.title,
+        "issue": event.issue,
         "detail": detail,
         "job": event.job,
         "partial": event.partial,

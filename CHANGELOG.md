@@ -5,6 +5,14 @@
 **Upgrading.** `watches.json` becomes version 7 on its first write; an older build then leaves it
 alone and says so. Update every copy of `inkling` on the machine before running more than one.
 
+### New
+
+- **GitHub issues**, watched as pull requests are: `inkling watch owner/repo#9`, an issue's URL, or
+  on its own after `gh issue create|view|edit|comment|reopen`. Comments and closing are news, with
+  the reason and who closed it; your own `gh issue close` isn't pushed back to you. An issue's
+  number used to be reported as `watched → gone`.
+- `inkling events --json` rows carry `issue`, true for a GitHub issue.
+
 ### Fixed
 
 - **A watch that can't be read is tried less and less often.** A Jira key that doesn't resolve cost
@@ -23,8 +31,8 @@ alone and says so. Update every copy of `inkling` on the machine before running 
 - **A crash while reading one source no longer leaves a server that looks healthy and never reads it
   again.** It is logged as an error, and the server ends and is replaced.
 - **`inkling watch slack:C…/<ts>` on a reply already watched reads it when one is due**, as watching
-  it by its permalink does. And a reply first watched in that form learns its thread from a later permalink, so
-  its replies are found. A channel asked for by its id is read too.
+  it by its permalink does. And a reply first watched in that form learns its thread from a later
+  permalink, so its replies are found. A channel asked for by its id is read too.
 
 ## 0.6.0 — 2026-12-16
 

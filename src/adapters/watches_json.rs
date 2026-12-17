@@ -823,6 +823,7 @@ impl Watches {
                     .collect();
                 fresh.push(Event {
                     title: sighting.title.clone(),
+                    issue: sighting.issue,
                     receipt_for,
                     audience: audience.clone(),
                     ..Event::new(self.last_seq, observed_at, reference.clone(), moved)
@@ -2510,6 +2511,7 @@ mod tests {
                 partial: _,
                 lines: _,
                 after: _,
+                issue: _,
                 audience: _,
             } = event;
         }
@@ -3143,7 +3145,7 @@ mod tests {
 
     #[test]
     fn an_act_lands_on_the_one_watch_of_the_reader_s_that_it_names() {
-        let other = Reference::pull_request("github.com", "dpep", "other", 3);
+        let other = Reference::github("github.com", "dpep", "other", 3);
         let mut watches = Watches::default();
         for reference in [pr(3), other.clone(), issue("AI-1")] {
             watches.watch(&reference, "s-1", forever(), now());

@@ -72,6 +72,9 @@ pub struct RefStatus {
     pub by: Actors,
     /// Who has said something on it lately, and when. Never what.
     pub discussion: Option<Discussion>,
+    /// An issue rather than a pull request: one number space holds both, so
+    /// only a reading knows.
+    pub issue: bool,
 }
 
 impl RefStatus {
@@ -84,6 +87,7 @@ impl RefStatus {
             head: None,
             by: Default::default(),
             discussion: None,
+            issue: false,
         }
     }
 }

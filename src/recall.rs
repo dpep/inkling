@@ -1231,7 +1231,7 @@ mod tests {
     }
 
     fn pr(number: u64) -> Reference {
-        Reference::pull_request("github.com", "dpep", "inkling", number)
+        Reference::github("github.com", "dpep", "inkling", number)
     }
 
     fn sighting(title: &str, state: State) -> Sighting {

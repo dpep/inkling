@@ -84,9 +84,9 @@ impl Reference {
         }
     }
 
-    /// A pull request, lowercased: GitHub ignores case in all three, and the
+    /// A pull request or issue, lowercased: GitHub ignores case in all three, and the
     /// key is case-sensitive, so `CLI/Cli#1` and `cli/cli#1` must spell alike.
-    pub fn pull_request(host: &str, owner: &str, repo: &str, number: u64) -> Self {
+    pub fn github(host: &str, owner: &str, repo: &str, number: u64) -> Self {
         Reference::GitHub {
             host: host.to_lowercase(),
             owner: owner.to_lowercase(),

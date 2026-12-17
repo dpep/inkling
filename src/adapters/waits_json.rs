@@ -76,6 +76,8 @@ pub enum Seen {
         checks: Option<CheckState>,
         #[serde(default)]
         title: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        issue: bool,
     },
     NotFound,
     Failed {
@@ -170,6 +172,7 @@ impl Waits {
                         state,
                         checks,
                         title,
+                        issue,
                     } => Ok(RefStatus {
                         state: *state,
                         title: title.clone(),
@@ -180,6 +183,7 @@ impl Waits {
                         head: None,
                         by: Default::default(),
                         discussion: None,
+                        issue: *issue,
                     }),
                     Seen::NotFound => Err(RefError::NotFound),
                     Seen::Failed { message } => Err(RefError::Other(message.clone())),
@@ -196,6 +200,7 @@ impl Waits {
                     state: status.state,
                     checks: status.checks,
                     title: status.title.clone(),
+                    issue: status.issue,
                 },
                 Err(RefError::NotFound) => Seen::NotFound,
                 Err(RefError::Other(message)) => Seen::Failed {
