@@ -156,20 +156,9 @@ tell the user to upgrade.
 
 ## In a subagent
 
-A subagent shares its parent's session. The PRs it touches are watched on the
-parent's behalf, and their news goes to the parent, not to you. That's
-deliberate: you have no inbox, and you've often finished before the news lands.
-A merge or transition you run counts as the parent's own, so the parent is never
-told about it: say in your report what you merged or moved.
-
-- If you're blocked on something, use `inkling wait`. It works the same here.
-- Never run bare `inkling events`. It advances the parent's cursor, and the
-  parent never sees what you read. Use `--since <cursor>` instead, which moves
-  nothing: the same cursor returns the same events every time. Start from the
-  cursor your brief gives you, or `<session-id>:0` for everything kept (72h),
-  and continue from the `cursor` on the last `--json` row.
-- A PR you open only to test something is watched too, and its news goes to
-  the parent. Run `inkling unwatch <ref>` when you're done with it.
+Use `inkling events --since <cursor>`, never bare `inkling events`: the cursor
+is shared with the parent, which then never sees what you read. Start from
+`<session-id>:0` for everything kept (72h).
 
 ## When something looks wrong
 
