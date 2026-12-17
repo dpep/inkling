@@ -33,7 +33,7 @@ use std::path::{Path, PathBuf};
 /// an older build refuses a newer file rather than parse what it can and save
 /// back less (docs/watching.md, "An older build meets a newer store").
 /// `tests::stored_shape` stops compiling when the shape moves.
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = 7;
 
 /// The reader a person at a terminal is. Every watch has an owner and every
 /// read names one, so there is one rule rather than an owned path and an
@@ -90,13 +90,23 @@ pub const JIRA_READ_FLOOR: TimeDelta = TimeDelta::seconds(30);
 /// message out, and a source can answer "not found" for an outage.
 pub const GONE_AFTER: u32 = 3;
 
-/// The least time between attempts to read this kind of reference.
-fn attempt_floor(reference: &Reference) -> TimeDelta {
-    match reference.source() {
-        Source::GitHub => TimeDelta::zero(),
-        Source::Jira => JIRA_READ_FLOOR,
-        Source::Slack => SLACK_READ_FLOOR,
-    }
+/// The longest a read that keeps failing waits before the next attempt, and
+/// so how late a source's recovery can be noticed.
+pub const SLACK_RETRY_CAP: TimeDelta = TimeDelta::hours(1);
+pub const JIRA_RETRY_CAP: TimeDelta = TimeDelta::minutes(10);
+
+/// The least time between attempts to read this kind of reference, when the
+/// last `failures` of them failed: the source's floor, doubled for each
+/// failure after the first, up to its cap.
+fn attempt_floor(reference: &Reference, failures: u32) -> TimeDelta {
+    let (floor, cap) = match reference.source() {
+        Source::GitHub => (TimeDelta::zero(), TimeDelta::zero()),
+        Source::Jira => (JIRA_READ_FLOOR, JIRA_RETRY_CAP),
+        Source::Slack => (SLACK_READ_FLOOR, SLACK_RETRY_CAP),
+    };
+    // Past any cap long before the shift could overflow.
+    let doublings = failures.saturating_sub(1).min(10);
+    (floor * (1 << doublings)).min(cap)
 }
 
 /// How long a subscriber record outlives its last sign of life.
@@ -186,6 +196,10 @@ pub struct Watch {
     /// it. Ends the watch at `GONE_AFTER`.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub misses: u32,
+    /// Attempts in a row that got no answer; a sighting resets it, and
+    /// "not found" is an answer. Spaces out the next ones: `attempt_floor`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub failures: u32,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -208,7 +222,7 @@ impl Watch {
             Some(seen) => seen.at + read_every(seen.at - self.quiet_since()).max(floor),
         };
         match self.tried_at {
-            Some(tried) => scheduled.max(tried + attempt_floor(&self.reference)),
+            Some(tried) => scheduled.max(tried + attempt_floor(&self.reference, self.failures)),
             None => scheduled,
         }
     }
@@ -326,6 +340,7 @@ impl Watches {
                 tried_at: None,
                 receipts: BTreeMap::new(),
                 misses: 0,
+                failures: 0,
             });
         // A channel first watched by id takes its name once one is known.
         if matches!(reference, Reference::SlackChannel { name: Some(_), .. }) {
@@ -513,14 +528,25 @@ impl Watches {
         }
     }
 
-    /// Let these issues be read again now, though a read just failed. Not a
-    /// Slack message: its floor is what keeps reads from costing more.
+    /// Count an attempt that got no answer for any of these.
+    pub fn failed(&mut self, references: &[Reference]) {
+        for reference in references {
+            if let Some(watch) = self.watches.get_mut(&reference.key()) {
+                watch.failures = watch.failures.saturating_add(1);
+            }
+        }
+    }
+
+    /// Forget that reads of these have been failing, and let an issue be read
+    /// again now. A Slack message still waits out its floor, which is what
+    /// keeps reads from costing more.
     pub fn retry(&mut self, references: &[Reference]) {
         for reference in references {
-            if reference.source() == Source::Jira
-                && let Some(watch) = self.watches.get_mut(&reference.key())
-            {
-                watch.tried_at = None;
+            if let Some(watch) = self.watches.get_mut(&reference.key()) {
+                watch.failures = 0;
+                if reference.source() == Source::Jira {
+                    watch.tried_at = None;
+                }
             }
         }
     }
@@ -796,6 +822,7 @@ impl Watches {
                 watch.head = sighting.head.clone();
             }
             watch.misses = 0;
+            watch.failures = 0;
             let finished = read.standing.is_finished();
             watch.seen = Some(Seen {
                 at: observed_at,
@@ -2412,7 +2439,7 @@ mod tests {
     /// pattern. (`SessionAddress` keeps its fields private; it changes rarely.)
     #[allow(dead_code)]
     fn stored_shape(file: Watches, standing: Standing, axis: Axis, reference: Reference) {
-        const _: () = assert!(VERSION == 6, "update the patterns below for this version");
+        const _: () = assert!(VERSION == 7, "update the patterns below for this version");
         let Watches {
             version: _,
             watches,
@@ -2432,6 +2459,7 @@ mod tests {
                 tried_at: _,
                 receipts,
                 misses: _,
+                failures: _,
             } = watch;
             for (_, receipt) in receipts {
                 let crate::domain::watch::Receipts {
@@ -2934,6 +2962,40 @@ mod tests {
             panic!("a version 2 store parses")
         };
         assert_eq!(watches.watches[&pr(3).key()].misses, 0);
+    }
+
+    #[test]
+    fn a_version_6_store_loads_unchanged() {
+        let raw = r#"{
+            "version": 6,
+            "watches": {
+                "AI-1": {
+                    "reference": {"JiraIssue": {"key": "AI-1"}},
+                    "since": "2026-09-20T12:00:00Z",
+                    "deadline": "2026-09-23T12:00:00Z",
+                    "seen": null,
+                    "owners": ["s-1"],
+                    "tried_at": "2026-09-20T12:00:00Z",
+                    "misses": 2
+                }
+            },
+            "events": [],
+            "last_seq": 42,
+            "subscribers": {"s-1": {"cursor": 41, "seen_at": "2026-09-20T12:00:00Z"}}
+        }"#;
+        let path = scratch("version-6");
+        std::fs::write(&path, raw).unwrap();
+        let store = WatchStore::new(&path);
+        store.update(now(), |_| ()).unwrap();
+
+        let mut before: serde_json::Value = serde_json::from_str(raw).unwrap();
+        before["version"] = VERSION.into();
+        let after = std::fs::read_to_string(&path).unwrap();
+        let after: serde_json::Value = serde_json::from_str(&after).unwrap();
+        assert_eq!(after, before);
+        assert!(!path.with_extension("corrupt-0").exists());
+        let watch = &store.read().watches["AI-1"];
+        assert_eq!(watch.next_read(TimeDelta::zero()), now() + JIRA_READ_FLOOR);
     }
 
     #[test]

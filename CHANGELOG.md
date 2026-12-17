@@ -2,8 +2,16 @@
 
 ## Unreleased
 
+**Upgrading.** `watches.json` becomes version 7 on its first write; an older build then leaves it
+alone and says so. Update every copy of `inkling` on the machine before running more than one.
+
 ### Fixed
 
+- **A watch that can't be read is tried less and less often.** A Jira key that doesn't resolve cost
+  an `acli` every 30 seconds for as long as it was watched, and a Slack connector that was logged
+  out a paid call every five minutes. The wait now doubles with each failure, up to 10 minutes for
+  Jira and an hour for Slack, and any reading resets it. After fixing a login, `inkling watch <it>`
+  reads it without waiting.
 - **Mentioning a Jira link no longer watches the issue.** A browse URL anywhere in a command started
   a watch, including in a commit message, a pull request body or a heredoc. Now it counts only as an
   argument of a command that runs, like `open <url>`.

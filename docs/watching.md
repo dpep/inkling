@@ -334,8 +334,8 @@ Jira is read four issues at a time, each four claimed first as Slack is, so one
 hung issue holds up at most three others, a stop waits for one read, and
 `inkling events` doesn't repeat what the server is reading. `inkling watch`
 does read again: somebody asked. A worker that records something wakes the loop to deliver it.
-An issue that couldn't be read is tried again after 30s (`JIRA_READ_FLOOR`). Reads
-outside the server still take a source at a time. One
+An issue that couldn't be read is tried again after 30s (`JIRA_READ_FLOOR`),
+then [less and less often](#a-read-that-keeps-failing). Reads outside the server still take a source at a time. One
 batch for everything held a red pull request in memory behind every `claude -p`
 in the same poll — 9–75s each, serially (found 2026-11-18); putting Slack last
 in the poll only fixed the half inside one tick, because the next tick still
@@ -455,6 +455,8 @@ baseline, `departed`, `tried_at`, `own`).
 - **Version 6 gives each `acted` receipt a target state, a beginning, an end
   and its tool call.** A version 5 one names no state and claims nothing, so
   an act in flight across the upgrade can be told once.
+- **Version 7 adds `failures`**, which spaces out a read that keeps failing. A
+  version 6 file reads as having failed nothing.
 - **Builds from before this rule still quarantine.** They parse everything
   before looking at the version. Nothing this build does can reach them;
   version 2 or later only parses for them if it holds nothing they lack.
@@ -518,6 +520,26 @@ it are in docs/deferred.md. Two smaller ones: subscriber probes ride on ticks,
 so a departed session is noticed when a watch is next due or at `SessionEnd`,
 rather than within 15s; and `wait` keeps its own interval — it is a
 foreground loop somebody is waiting on, and is not counted in `status`.
+
+### A read that keeps failing
+
+> Each failure in a row doubles the wait before the next attempt, from the
+> source's floor to its cap: **30s to 10 minutes for Jira, 5 minutes to an
+> hour for Slack**. Any reading starts it over.
+
+A key nobody can read, or a connector that has been logged out, costs an `acli`
+or a paid call at every attempt, for as long as the watch lasts. At the cap
+that is 6 an hour, or 1. `attempt_floor` is the rule; `failures` on the watch
+is the count it needs.
+
+- **The cap is also how late a recovery is noticed**, so it is short. A
+  missing `acli`, an expired login or an outage fails every issue at once, each
+  counts its own, and all are read within 10 minutes of it coming back.
+- **`inkling watch` reads at once, and starts the count over.** Somebody asked,
+  perhaps having just fixed it. A Slack message still waits out its 5 minutes.
+- **"Not found" isn't counted.** It is an answer, and
+  [a third in a row ends the watch](#slack-messages).
+- **GitHub has no floor to double.** Its retry is one batched query.
 
 ## Smaller decisions
 
@@ -1112,7 +1134,8 @@ point; for Slack it would be 60 paid calls an hour per message while it moves.
 So `watches_json::SLACK_READ_FLOOR` puts five minutes between *attempts*,
 whatever the schedule or a touch says — attempts, not successes, because a
 failing read costs as much as a good one and a broken connector must not be
-retried every tick. Two things follow:
+retried every tick. Ones that keep failing
+[back off further](#a-read-that-keeps-failing). Two things follow:
 
 - **Only the server and the explicit commands read Slack.** The prompt hook
   gives a refresh 3s; a bridge call can't fit, and abandoning one mid-flight
