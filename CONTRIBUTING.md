@@ -22,7 +22,7 @@ everything at scratch paths instead:
 
 ```sh
 inkling --config /tmp/ink/config.toml --state /tmp/ink/state.json \
-  --watches /tmp/ink/watches.json --waits /tmp/ink/waits.json \
+  --watches /tmp/ink/watches.json \
   --log-dir /tmp/ink/logs status
 ```
 

@@ -82,8 +82,6 @@ impl World {
             .arg(path("config.toml"))
             .arg("--state")
             .arg(path("state.json"))
-            .arg("--waits")
-            .arg(path("waits.json"))
             .arg("--watches")
             .arg(path("watches.json"))
             .arg("--log-dir")

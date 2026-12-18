@@ -169,15 +169,11 @@ pub trait MessageProvider {
 ///
 /// Identical in shape to `StatusProvider` and deliberately separate: a wait
 /// asks "what is true now", on behalf of someone blocked, while a watch asks
-/// on its own schedule. Naming the seam is what lets one waiter poll on
-/// everyone's behalf without the callers knowing (docs/waiting.md, W3), and
-/// is where webhook delivery would land if polling ever stops being the
-/// mechanism.
+/// on its own schedule.
 pub trait Observer {
     fn observe(&self, references: &[Reference]) -> Result<Vec<Lookup>, ProviderError>;
 }
 
-/// Trivially true for the direct case: a lone waiter just asks GitHub.
 impl<T: StatusProvider> Observer for T {
     fn observe(&self, references: &[Reference]) -> Result<Vec<Lookup>, ProviderError> {
         self.lookup(references)

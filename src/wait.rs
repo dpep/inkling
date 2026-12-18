@@ -1,9 +1,8 @@
 //! Blocking until something happens, on behalf of whoever is blocked.
 //!
 //! The judgement lives in `domain::wait`; this is the loop around it —
-//! polling, sleeping, and deciding when to stop. Its one seam is `Observer`,
-//! so a lone waiter asking GitHub directly and a group of waiters sharing one
-//! poller (docs/waiting.md, W3) differ only in what is passed in.
+//! polling, sleeping, and deciding when to stop. Its one seam is `Observer`:
+//! GitHub in use, a script in tests.
 
 use crate::domain::model::Reference;
 use crate::domain::wait::{Observation, Resolution, Until, resolve};
@@ -65,8 +64,7 @@ pub struct Report {
     pub vanished: Vec<Reference>,
     pub waited: Duration,
     pub polls: u32,
-    /// Ticks that produced no complete reading. With a shared poller this is
-    /// time spent waiting on someone else's query, not on the pull request.
+    /// Ticks that produced no complete reading.
     pub incomplete: u32,
     /// Provider errors ridden out. A wait that resolved despite these is the
     /// retry budget doing its job.

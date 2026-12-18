@@ -273,29 +273,19 @@ Against `state.json`: that file is a cache — who you are in Slack, channel
 names — and anything in it can be looked up again. A watch's baseline and a
 reader's cursor can't, so they don't belong beside it.
 
-Against `waits.json`, which was the more tempting merge: a wait is arguably a
-watch with a blocking reader, and both want a reference list, a shared poll
-and deadline-based cleanup. What stopped it is one sentence already in
-`waits_json.rs`: *"Nothing here is authoritative — every entry is rebuilt by
-the next poll."* That is why the waits file has no quarantine, no version
-check, and a freshness window that discards readings older than two poll
-intervals. None of it is true here. A lost baseline swallows or repeats an
-event; a lost cursor replays a subscriber's history. Giving one file two
-durability contracts is how the check-state mistake would have been made
-again, in a new place. They share `Reference`, `State`, `CheckState`,
-`FileLock` and the GitHub provider — everything except the file.
+A wait keeps no file: each one asks GitHub for itself
+([waiting.md](waiting.md#each-wait-polls-for-itself)). They share `Reference`,
+`State`, `CheckState` and the GitHub provider.
 
 ## Who polls
 
-No daemon to manage, for waiting.md's reasons: the resident server below
-starts and stops itself, and owns nothing. The poll step is **one function**
+No daemon to manage: the resident server below starts and stops itself, and
+owns nothing. The poll step is **one function**
 — `watch::Poller::poll` — that any caller may invoke. It reads
 the watches that are due by [the schedule](#how-often-a-watch-is-read); the
 resident server calls it when one comes due, and `events` calls it under a
-non-blocking lock so concurrent hooks don't stampede. A shared short-lived
-poller could call it on an interval instead without changing a line of it:
-all the state is on disk, and a poller killed mid-flight costs its own
-request and nothing else.
+non-blocking lock so concurrent hooks don't stampede. All the state is on disk, so a
+poller killed mid-flight costs its own request and nothing else.
 
 The common case is the cheap one, which is what makes this affordable on
 every prompt: one small file read, no lock, no network, no output. The GitHub
