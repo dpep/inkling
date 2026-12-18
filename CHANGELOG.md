@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **`inkling wait` asks GitHub for itself.** Waits on the same pull request no longer share a
+  poll: in practice they almost never overlapped, and the sharing was where `wait`'s recent bugs
+  came from. Each costs about 1 point of GitHub's 5,000 an hour per poll. **`--waits` is gone**:
+  drop it if a script passes it. `waits.json` is no longer used; delete it from
+  `~/.local/state/inkling/` if you like.
+
 ## 0.7.0 — 2026-12-17
 
 **Upgrading.** `watches.json` becomes version 7 on its first write; an older build then leaves it

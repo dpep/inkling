@@ -36,74 +36,36 @@ generic automation platform, which it will not become (see [Observe, never
 act](watching.md#observe-never-act)). Callbacks stay "maybe one day," and one
 day may never come.
 
-## The actual hard problem: the concurrency model
+## Each wait polls for itself
 
-The blocking API is trivial — a loop, a sleep, a deadline. The hard part is
-that Inkling was a single-writer, short-lived process, and "N callers block
-until a condition is met" breaks both of those adjectives. Its state file had
-no lock at all: its safety was atomic rename plus the fact that two runs
-rarely overlapped. Whole-snapshot load-modify-save with no lock means two
-concurrent writers silently last-writer-win.
+A wait is an ordinary CLI process: a loop, a sleep, a deadline. Each one asks
+GitHub for its own references, through the same batched `StatusProvider` the
+server's watches use, and writes nothing. A killed wait leaves nothing behind.
 
-Three shapes were considered:
+Polling is cheap. A batched query costs about 1 point of GitHub's 5,000 an
+hour, so a 30-minute wait at the default 15s interval is about 120 points.
 
-**A daemon.** Waiters connect to a long-lived process that owns all polling.
-This is the textbook answer and the wrong one here: it adds a second mode of
-operation (start it, health-check it, restart it), a client/server protocol,
-and lifecycle management — for a CLI whose whole operational story was "run
-it, and the state file is hand-readable at 2am." docs/deferred.md
-already rejected a persistent process once for the bridge, partly because
-fresh processes *are* the recovery mechanism. Same reasoning applies.
+Waits used to share a poll. They coordinated through `waits.json`, where one
+waiter held a lease and polled for everyone. Usage never paid for it: 1 of 17
+waits on the machine that measured it ever overlapped another. Meanwhile the
+lease caused most of `wait`'s bugs: a green reading from before a push
+answered a wait that began after it, a reference named twice never
+finished, and a short wait read nothing. It was removed in 0.7.1.
 
-**N full processes contending on the store.** Each waiter polls for itself
-and writes the shared state. This fails the dedup requirement outright (N
-waiters = N× polling), and it puts N writers on a snapshot that has no lock
-and no merge.
+Routing waits through the resident server ([watching.md](watching.md#who-polls))
+was considered and rejected. The server keeps a log of changes, not answers to
+a wait:
+- a watch is deleted once it is merged or closed, so it can't answer `merged`;
+- a reading with no checks keeps the previous result, which is a stale green
+  for a wait right after a push;
+- a reference counts as gone only after three misses.
 
-**Cooperative short-lived processes — chosen.** Waiters are ordinary CLI
-processes that coordinate through a small shared file of their own,
-`waits.json`:
+A wait would also need a fallback read for when no server can run, which is a
+second read path anyway.
 
-- Each waiter registers a *watch*: references, predicate, deadline.
-- One waiter at a time holds a *poller lease* (pid + heartbeat timestamp in
-  the same file). The lease holder polls GitHub for **all** active watches in
-  one request — the existing provider already batches N references into one
-  aliased GraphQL query, so "poll once for everyone" is literally
-  `provider.lookup(&all_watched_refs)`. It writes the observations back.
-- A waiter takes its first reading itself, since one from before it began may
-  be of a commit a push has replaced. After that, non-holders read the latest
-  observations from the file (a local read, cheap at any frequency) and
-  evaluate their own predicate. One the file can't answer asks GitHub for its
-  own references, so nobody waits on a holder that was killed or doesn't know
-  of them yet.
-- A lease whose heartbeat is older than ~2 poll intervals is stale and taken
-  over. A watch past its deadline is garbage, collected by whoever next holds
-  the file. Crashed waiters therefore need no reaper: the deadline that every
-  wait must have anyway *is* the cleanup mechanism — the orphan-record error
-  is defined out of existence rather than handled.
-
-All `waits.json` access is load-modify-save under a real file lock. Writes
-are tiny and infrequent: register, heartbeat, observations, deregister.
-
-Why a file of its own: nothing in it is authoritative — every entry is
-rebuilt by the next poll — so it can have its own freshness and locking story
-without infecting state that has to survive. The cost is a second source of
-truth about "current state of a PR", accepted because a wait genuinely wants
-different freshness: someone is blocked *right now*.
-
-What would change this: if waits become numerous, hours-long, and
-machine-spawned, N sleeping processes plus a lease dance starts to look like
-a worse daemon, and an actual daemon (or a push-driven design where webhooks
-replace polling entirely) becomes right. The
-wait loop is shaped for that future: its single seam is an `observe()` step,
-and webhook delivery would slot in behind it.
-
-Inkling did later grow a resident server, for pushing news into sessions
-([watching.md](watching.md#who-polls)). It isn't the daemon rejected here:
-nobody installs, starts or restarts it, it stands down when idle, and all its
-state is on disk. Waits don't depend on it. They still coordinate among
-themselves through `waits.json`, so `inkling wait` works the same with or
-without one running.
+What would change this: dozens of concurrent long waits. The answer then is
+for sessions to watch the reference and read its events (`inkling watch`,
+`inkling events`), not to rebuild sharing inside `wait`.
 
 ## The predicate vocabulary
 
@@ -212,31 +174,22 @@ optional-and-infinite; an unbounded wait is a hung agent.
 ## What it cost the rest of Inkling
 
 - **Code**: nothing existing changed. New: a pure `domain/wait.rs` (predicate
-  and fold), the wait loop in `src/wait.rs`, `CheckState`, one provider field,
-  and the `waits.json` adapter.
+  and fold), the wait loop in `src/wait.rs`, `CheckState`, and one provider field.
 - **The missing lock got urgent.** Once `inkling` processes routinely run for
-  minutes, overlapping ones are the normal case. The waits file had a lock
-  from day one; `state.json` got one as its own small change.
+  minutes, overlapping ones are the normal case. `state.json` got a lock as its
+  own small change.
 - **Logs interleave.** Several processes append to the same daily log file
   (src/obs.rs), so `inkling logs` sorts by timestamp rather than trusting
   file order.
-- **Rate budget** is shared but roomy: a batched single-PR query costs ~1
-  point of GitHub's 5000/hr; a 30-minute wait at the default 15s interval is
-  ~120 points, and the lease means fan-out adds waiters, not queries.
+- **Rate budget** is roomy: see [Each wait polls for itself](#each-wait-polls-for-itself).
 - **Conceptual surface.** The pitch grew a clause: Inkling observes external
   lifecycles, and lets you block on one. A real widening, but it stays on the
   observe side of the observe/act line.
 
-Not building one piece stays on the table: if real usage is always one waiter
-per PR, the lease machinery is coordination without load, and `wait` should
-be a self-contained polling loop.
-
 ## How it was built
 
-Four steps, each landing on its own: fixtures, `wait` on the PR lifecycle,
-`--until checks`, then shared polling. Shared polling is on by default rather
-than behind a flag: with one waiter it is the same query plus a lock and a
-small write.
+Three steps, each landing on its own: fixtures, `wait` on the PR lifecycle,
+then `--until checks`.
 
 The fixtures came first. All four rollup shapes were recorded from the live
 API and kept as constants in `src/adapters/github.rs`'s tests: `SUCCESS`
@@ -250,16 +203,15 @@ A 3-reference batch *including* the rollup measured **1 point** of GitHub's
 
 ### Where the build departed from the design
 
-- **The lock is `flock` via `libc`, not `fs2`.** The plan named `fs2`, but
-  `libc` is already a direct dependency and the mechanism is a dozen lines.
-  It also gets the property a hand-rolled lockfile misses: the kernel
-  releases the lock when the process dies, so a `kill -9` can't leave a stale
-  one. `state.json` got the same lock, as its own change.
+- **The lock is `flock` via `libc`, not `fs2`.** `libc` is already a direct
+  dependency and the mechanism is a dozen lines. It also gets the property a
+  hand-rolled lockfile misses: the kernel releases the lock when the process
+  dies, so a `kill -9` can't leave a stale one.
 - **A partial reading is not judged**, except by `changed`, which one
   reference moving settles. Not in the design, and load-bearing: a
-  waiter whose shared readings cover only some of its references would fold
-  `min` over the subset and could report met while the missing reference is
-  nowhere near. The loop now distinguishes "fewer readings than references"
+  reading that covers only some of a wait's references (one failed to read)
+  would fold `min` over the subset and could report met while the missing
+  reference is nowhere near. The loop now distinguishes "fewer readings than references"
   from "nothing to judge".
 - **`ERROR` joins `FAILURE`.** A check that failed to *run* is the same news
   as one that failed, for someone waiting to respond. Any unrecognized rollup
@@ -308,41 +260,22 @@ A 3-reference batch *including* the rollup measured **1 point** of GitHub's
     post-tool hook parsing `git push` output and keeping per-PR state.
     Revisit if a wait is ever seen judging a replaced head despite the
     settle, e.g. on a slower GitHub day than the one measured.
-- **A waiter's identity carries a counter**, not just pid and timestamp — two
-  observers constructed in the same millisecond otherwise collide, and each
-  would think it already held the other's lease.
+## Measuring it
 
-## Measuring whether this earns itself
-
-Every wait writes one summary line to the log, which is where the open
-question gets settled by counting rather than by recollection:
+Every wait writes one summary line to the log:
 
 ```
 wait finished until=changed outcome="timed_out" waited_seconds=20 polls=5
-  watching=1 polled=5 shared=0 peak_watches=2 peak_batch=1
-  takeovers=0 incomplete=0 failures=0
+  watching=1 incomplete=0 failures=0
 ```
 
-What each field is there to answer:
-
-- **`peak_watches`** — the one that decides whether shared polling stays. Stuck at 1 across real
-  usage means the lease is coordination without load; delete it and keep
-  `wait` a self-contained poll loop.
-- **`polled` vs `shared`** — the saving, per waiter. A waiter with
-  `polled=1, shared=4` made one GitHub request, its first; the other four
-  readings came from somebody else's.
-- **`peak_batch` vs `watching`** — whether a poll covered more than its own
-  waiter's references. Equal means no dedup happened even when several
-  waiters were present, i.e. they were watching disjoint things.
 - **`until` and `outcome`** — which predicates people actually reach for, and
   whether waits resolve or expire. Mostly `timed_out` would say the default
   30m is too short, or that the wrong thing is being waited on.
 - **`waited_seconds`** against `polls` — what a real wait costs, which is
   what the `--timeout` and `--interval` defaults should be tuned from rather
   than guessed at.
-- **`takeovers`** and **`failures`** — how often a holder dies mid-wait and
-  how often GitHub blips. Both are meant to be rare; neither being rare is
-  its own finding.
+- **`failures`** — how often GitHub blips. Meant to be rare.
 
 Read them with `inkling logs -g "wait finished"`.
 
@@ -353,11 +286,8 @@ Read them with `inkling logs -g "wait finished"`.
   point — and the answer is probably still no, because a 15s flaky bridge is
   a terrible substrate for a tight poll loop; that demand feeds [a real Slack
   app](deferred.md#becoming-a-real-slack-app) instead.
-- **One waiter per PR, always.** Then shared polling never earns itself: drop the lease,
-  keep `wait` a self-contained loop, delete this doc's hardest section.
-- **Dozens of concurrent long waits.** The cooperative model is the wrong
-  side of the daemon line; revisit alongside a push-driven design rather
-  than growing a bespoke daemon here.
+- **Dozens of concurrent long waits.** See [Each wait polls for
+  itself](#each-wait-polls-for-itself): those callers want a watch.
 - **Predicate pressure.** Repeated asks for a specific check, an author
   filter, a label — evidence the one-word vocabulary is too small. The
   answer is a named flag per proven case, never an expression language; if a

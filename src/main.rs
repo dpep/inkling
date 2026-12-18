@@ -47,9 +47,6 @@ struct Common {
     /// $XDG_STATE_HOME/inkling/state.json
     #[arg(long, global = true)]
     state: Option<PathBuf>,
-    /// Where waiters coordinate. Defaults to $XDG_STATE_HOME/inkling/waits.json
-    #[arg(long, global = true)]
-    waits: Option<PathBuf>,
     /// Watches and their events. Defaults to $XDG_STATE_HOME/inkling/watches.json
     #[arg(long, global = true)]
     watches: Option<PathBuf>,
@@ -73,7 +70,6 @@ impl Common {
         for path in [
             &mut self.config,
             &mut self.state,
-            &mut self.waits,
             &mut self.watches,
             &mut self.recall,
         ]
@@ -654,7 +650,6 @@ fn run(cli: &Cli, counted: &mut Counted) -> Result<i32, String> {
             println!("config     {}{absent}", tildify(&path));
             println!("state      {}", tildify(store.path()));
             println!("watches    {}", tildify(watch_store(&cli.common).path()));
-            println!("waits      {}", tildify(&waits_path(&cli.common)));
             println!("logs       {}", logs_shown(&cli.common));
 
             println!();
@@ -1058,19 +1053,6 @@ fn run(cli: &Cli, counted: &mut Counted) -> Result<i32, String> {
             let references = wait_targets(targets, &config.github.hosts, &known)?;
 
             let github = GitHubProvider::from_config(&config.github, token);
-            let clock = SystemClock;
-
-            // Waiters coordinate through a file so N of them cost one poll.
-            // With a single waiter this is the same query plus a lock and a
-            // small write — the shared path is not worth a flag to avoid.
-            let waits_path = waits_path(&cli.common);
-            let shared = inkling::adapters::waits_json::SharedObserver::new(
-                waits_path,
-                clock.now() + TimeDelta::from_std(*timeout).unwrap_or(TimeDelta::zero()),
-                *interval,
-                &github,
-                &clock,
-            );
 
             let watching = references.len();
             let report = inkling::wait::Wait {
@@ -1079,29 +1061,20 @@ fn run(cli: &Cli, counted: &mut Counted) -> Result<i32, String> {
                 timeout: *timeout,
                 interval: *interval,
                 settle: inkling::wait::SETTLE,
-                observer: &shared,
-                clock: &clock,
+                observer: &github,
+                clock: &SystemClock,
                 sleeper: &inkling::ports::RealSleeper,
             }
             .execute()
             .map_err(|e| e.to_string())?;
 
-            // One line per wait, to the log file rather than stdout. The
-            // question docs/waiting.md leaves open — whether sharing a poller
-            // ever carries load — is answered by `shared` and `peak_watches`
-            // across many of these, not by any single run.
-            let shared = shared.stats();
+            // One line per wait, to the log file rather than stdout.
             tracing::info!(
                 until = %report.until,
                 outcome = report.outcome.as_str(),
                 waited_seconds = report.waited.as_secs(),
                 polls = report.polls,
                 watching,
-                polled = shared.polled,
-                shared = shared.shared,
-                peak_watches = shared.peak_watches,
-                peak_batch = shared.peak_batch,
-                takeovers = shared.takeovers,
                 incomplete = report.incomplete,
                 failures = report.failures,
                 "wait finished"
@@ -1678,13 +1651,6 @@ fn refused_store(error: &StoreError) -> String {
         ),
         other => other.to_string(),
     }
-}
-
-fn waits_path(common: &Common) -> PathBuf {
-    common
-        .waits
-        .clone()
-        .unwrap_or_else(inkling::adapters::waits_json::Waits::default_path)
 }
 
 /// `2d`, `today`, `yesterday`, `2026-12-01` (local midnight) or RFC 3339.
@@ -2757,7 +2723,6 @@ mod tests {
             "status",
             "--config=c.toml",
             "--state=s.json",
-            "--waits=wt.json",
             "--watches=/abs/w.json",
             "--log-dir=logs",
         ])
@@ -2766,7 +2731,6 @@ mod tests {
         let path = |p: &Option<std::path::PathBuf>| p.as_ref().unwrap().display().to_string();
         assert_eq!(path(&common.config), "/work/c.toml");
         assert_eq!(path(&common.state), "/work/s.json");
-        assert_eq!(path(&common.waits), "/work/wt.json");
         assert_eq!(path(&common.watches), "/abs/w.json");
         assert_eq!(common.log_dir.as_deref(), Some("/work/logs"));
 

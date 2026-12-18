@@ -143,9 +143,8 @@ that settle first.
 A timeout still prints the last reading, so there's something to act on. Several pull requests
 must all satisfy the condition; by default, any one of them moving is enough. `--json` emits the outcome for a script.
 
-Each wait takes its own first reading; after that, overlapping ones share a poll, coordinated
-through `waits.json`. Nothing to start or manage: a
-killed waiter is taken over, and every wait expires at the deadline its `--timeout` implies.
+Each wait asks GitHub for itself, once per `--interval` (15s by default), about 1 point of
+GitHub's 5,000 an hour per poll. Nothing to start or manage.
 
 ## Watching
 
@@ -537,15 +536,14 @@ Everything lives in `$XDG_STATE_HOME/inkling/` (usually `~/.local/state/inkling/
 
 - `watches.json` holds watches, events, readers and their cursors. It is written `0600` because it
   holds session tokens. Deleting it forgets every watch and every place.
-- `waits.json` coordinates `inkling wait` processes.
 - `state.json` caches your Slack identity and channel names.
 - `recall.db` is the [recall](#recall) index, written `0600` because it holds what your sessions
   wrote. It is disposable: `rm recall.db*` starts it over, forgetting the history and nothing
   else.
 
 `recall.db` and the resident server's lock and status file sit beside `watches.json`, so
-`--watches` moves them with it, and `--recall` moves the index on its own. `--waits` and `--state`
-move their own files.
+`--watches` moves them with it, and `--recall` moves the index on its own. `--state` moves its own
+file.
 
 ## Design notes
 

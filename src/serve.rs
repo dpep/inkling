@@ -6,8 +6,7 @@
 //! `ensure_running` spawns one when no process holds the lock. It owns no
 //! state, so a `kill -9` loses nothing and the next caller respawns it. It
 //! holds no claude/MCP bridge, so "boots broken, stays broken" doesn't apply.
-//! And it exits the moment it has no reason to live. It is waits.json's poller
-//! lease made resident.
+//! And it exits the moment it has no reason to live.
 //!
 //! What a tick *does* is somebody else's business. This module owns the lock,
 //! the clock, the exit conditions, and the log — nothing else. Work too slow
