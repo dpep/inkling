@@ -66,6 +66,9 @@ pub enum Reference {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         asked: Option<String>,
     },
+    /// Texts from anyone, `text:*`, or from anyone Contacts doesn't have,
+    /// `text:unknown`. Who sent them is the news, so it is read each time.
+    AllTexts { unknown: bool },
 }
 
 /// The upstream a reference is read from.
@@ -94,7 +97,7 @@ impl Reference {
             Reference::GitHub { .. } => Source::GitHub,
             Reference::JiraIssue { .. } => Source::Jira,
             Reference::SlackMessage { .. } | Reference::SlackChannel { .. } => Source::Slack,
-            Reference::Texts { .. } => Source::Texts,
+            Reference::Texts { .. } | Reference::AllTexts { .. } => Source::Texts,
         }
     }
 
@@ -207,6 +210,8 @@ impl fmt::Display for Reference {
                 numbers => write!(f, "text:{name} ({})", numbers.join(", ")),
             },
             Reference::Texts { handles, .. } => write!(f, "text:{}", shown(handles).join(",")),
+            Reference::AllTexts { unknown: false } => write!(f, "text:*"),
+            Reference::AllTexts { unknown: true } => write!(f, "text:unknown"),
         }
     }
 }

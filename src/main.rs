@@ -696,7 +696,10 @@ fn run(cli: &Cli, counted: &mut Counted) -> Result<i32, String> {
             let watches = watch_store(&cli.common);
             let github = GitHubOnDemand(&config.github);
             let jira = inkling::adapters::jira_acli::JiraProvider::new();
-            let texts = inkling::adapters::texts_db::TextsDb::new(config.texts.messages());
+            let texts = inkling::adapters::texts_db::TextsDb::new(
+                config.texts.messages(),
+                config.texts.contacts(),
+            );
             // Fails here rather than on the worker, where no one would see it.
             slack_threads(&config, store.path())?;
             let clock = SystemClock;
@@ -1355,7 +1358,7 @@ fn wait_targets(
             0,
             format!("{reference}: wait takes pull requests and GitHub issues, not channels"),
         )),
-        Reference::Texts { .. } => Some((
+        Reference::Texts { .. } | Reference::AllTexts { .. } => Some((
             0,
             format!("{reference}: wait takes pull requests and GitHub issues, not texts"),
         )),
@@ -2005,12 +2008,13 @@ fn named<R: slack_claude::Runner>(
 /// that can't be read only cost a number its name; a name can't be watched
 /// without them.
 fn texts_from(who: &str, config: &Config) -> Result<inkling::domain::model::Reference, String> {
-    use inkling::domain::texts::{handle_key, texts_from};
+    use inkling::domain::texts::texts_from;
     match inkling::adapters::texts_db::people(&config.texts.contacts()) {
         Ok(people) => texts_from(who, &people),
-        // A number or address needs Contacts only for its name.
-        Err(_) if handle_key(who).is_some() => texts_from(who, &[]),
-        Err(error) => Err(format!("text:{who}: can't read Contacts: {error}")),
+        // Only a name needs Contacts; anything else is just not named.
+        Err(error) => {
+            texts_from(who, &[]).map_err(|_| format!("text:{who}: can't read Contacts: {error}"))
+        }
     }
 }
 
@@ -2102,6 +2106,7 @@ fn poll(
         slack,
         texts: Some(&inkling::adapters::texts_db::TextsDb::new(
             config.texts.messages(),
+            config.texts.contacts(),
         )),
         clock,
         recall: Some(recall),

@@ -1541,6 +1541,11 @@ answered the same way: no filter, every message from them is news, and only when
   query of milliseconds, and someone texting after a quiet day is exactly the news. A read
   shares GitHub's turn in the poll, under its lock, and is logged as `texts=`.
 - **It never finishes or pauses,** like a channel: it lives until its `--ttl`.
+- **Anyone, or anyone unknown.** `text:*` is every text and `text:unknown` every text from a
+  handle Contacts doesn't have, for the person who has no number yet. The reference can't say
+  who, so the news does: each read names its senders, from Contacts when it can, else by handle.
+  Contacts is read each time for these, not once at `watch`, so someone added since stops being
+  unknown. A sender list beyond three is summarized as a count of people, as everywhere.
 
 **Access.** Both databases need Full Disk Access for the responsible app — the terminal that
 started Claude Code, which the hooks and the server inherit. A read that can't open `chat.db` is a
@@ -1685,7 +1690,8 @@ How rows get there:
 
 - **Watching a filter rather than a thing.** *Anything from Pat, anywhere*, or *anything about
   project X*: a standing query across sources rather than one reference. A texts watch is shaped
-  like a person and a channel like a stream; a filter is the next step past both, and the point
+  like a person and a channel like a stream (`text:unknown` is the one filter so far, on who, not
+  what); a filter is the next step past both, and the point
   where inkling, not the reader, would decide what counts as news. What would change this: a
   person or channel watch that keeps being paired with the same manual search.
 - **Marking all upstream text as untrusted.** A push already carries facts, not bodies — who,

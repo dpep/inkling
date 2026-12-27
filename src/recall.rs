@@ -766,7 +766,8 @@ fn url(reference: &Reference) -> Option<String> {
         Reference::JiraIssue { .. }
         | Reference::SlackMessage { .. }
         | Reference::SlackChannel { .. }
-        | Reference::Texts { .. } => None,
+        | Reference::Texts { .. }
+        | Reference::AllTexts { .. } => None,
     }
 }
 
