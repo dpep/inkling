@@ -1411,6 +1411,11 @@ fn classify(
     let mut force = Vec::new();
 
     for target in targets {
+        // The form inkling prints a named channel in.
+        if let Some(name) = target.trim().strip_prefix("slack:#") {
+            channels.push(format!("#{name}"));
+            continue;
+        }
         match parse_target(target, hosts)? {
             Target::Channel(channel) => channels.push(channel),
             Target::Reference(reference) => force.push(reference),
@@ -3472,11 +3477,7 @@ mod tests {
                 ),
                 malformed_slack("slack:inbox"),
             ),
-            (
-                "slack:#eng",
-                same("slack:#eng"),
-                malformed_slack("slack:#eng"),
-            ),
+            ("slack:#eng", same("slack:#eng"), not_channels("#eng")),
             ("#eng", same("slack:#eng"), not_channels("#eng")),
             (
                 "C0123ABCD",
