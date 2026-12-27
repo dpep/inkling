@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.0 — 2026-12-26
 
 **Upgrading.** `watches.json` becomes version 8 on its first write; an older build then leaves it
 alone and says so. Update every copy of `inkling` on the machine. `--watches` and `--recall` are
