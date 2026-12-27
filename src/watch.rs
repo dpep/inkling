@@ -349,12 +349,18 @@ impl Poller<'_> {
                 Reference::GitHub { .. } => pulls.push(reference.clone()),
                 Reference::JiraIssue { key } => keys.push(key.clone()),
                 Reference::SlackMessage { .. } => messages.push(reference.clone()),
-                Reference::SlackChannel { .. } | Reference::SlackInbox { .. } => {
-                    channels.push(reference.clone())
+                Reference::SlackChannel { channel, .. } => {
+                    channels.push((reference, Stream::Channel(channel)))
                 }
-                Reference::Texts { .. } | Reference::AllTexts { .. } => {
-                    texts.push(reference.clone())
-                }
+                Reference::SlackInbox { mentions } => channels.push((
+                    reference,
+                    Stream::Inbox {
+                        mentions: *mentions,
+                    },
+                )),
+                Reference::Texts { handles, .. } => texts.push((reference, Senders::Of(handles))),
+                Reference::AllTexts { unknown: false } => texts.push((reference, Senders::Anyone)),
+                Reference::AllTexts { unknown: true } => texts.push((reference, Senders::Unknown)),
             }
         }
 
@@ -469,19 +475,13 @@ impl Poller<'_> {
     fn texts(
         &self,
         provider: &dyn TextProvider,
-        references: &[Reference],
+        references: &[(&Reference, Senders<'_>)],
         seen: &mut Vec<(Reference, Sighting)>,
         failures: &mut Vec<String>,
         gone: &mut Vec<Reference>,
     ) {
         let watches = self.store.read();
-        for reference in references {
-            let senders = match reference {
-                Reference::Texts { handles, .. } => Senders::Of(handles),
-                Reference::AllTexts { unknown: false } => Senders::Anyone,
-                Reference::AllTexts { unknown: true } => Senders::Unknown,
-                _ => continue,
-            };
+        for &(reference, senders) in references {
             let before = match watches.watches.get(&reference.key()) {
                 Some(Watch {
                     seen:
@@ -525,17 +525,16 @@ impl Poller<'_> {
     fn channels(
         &self,
         slack: &dyn MessageProvider,
-        references: &[Reference],
+        references: &[(&Reference, Stream<'_>)],
         seen: &mut Vec<(Reference, Sighting)>,
         failures: &mut Vec<String>,
         gone: &mut Vec<Reference>,
     ) {
         let watches = self.store.read();
-        for reference in references {
-            let read = |oldest: Option<&str>| match reference {
-                Reference::SlackChannel { channel, .. } => slack.channel(channel, oldest),
-                Reference::SlackInbox { mentions } => slack.inbox(*mentions, oldest),
-                _ => Err(RefError::Other("not a channel".into())),
+        for &(reference, stream) in references {
+            let read = |oldest: Option<&str>| match stream {
+                Stream::Channel(channel) => slack.channel(channel, oldest),
+                Stream::Inbox { mentions } => slack.inbox(mentions, oldest),
             };
             let watch = watches.watches.get(&reference.key());
             let before = match watch {
@@ -594,6 +593,13 @@ impl Poller<'_> {
             }
         }
     }
+}
+
+/// A run of Slack messages a reading follows: a channel's, or the inbox's.
+#[derive(Clone, Copy)]
+enum Stream<'a> {
+    Channel(&'a str),
+    Inbox { mentions: bool },
 }
 
 #[cfg(test)]
