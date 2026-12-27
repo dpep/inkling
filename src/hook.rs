@@ -995,14 +995,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("inkling-acts-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let file = |name: &str| dir.join(name).display().to_string();
         let cli = <crate::Cli as clap::Parser>::try_parse_from([
             "inkling",
             "status",
-            "--watches",
-            &file("watches.json"),
             "--state",
-            &file("state.json"),
+            dir.to_str().unwrap(),
         ])
         .unwrap();
         let store = super::watch_store(&cli.common);

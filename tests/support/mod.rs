@@ -84,11 +84,7 @@ impl World {
             .arg("--config")
             .arg(path("config.toml"))
             .arg("--state")
-            .arg(path("state.json"))
-            .arg("--watches")
-            .arg(path("watches.json"))
-            .arg("--log-dir")
-            .arg(path("logs"))
+            .arg(&self.dir)
             .env(
                 "PATH",
                 format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),

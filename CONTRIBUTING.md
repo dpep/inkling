@@ -21,9 +21,7 @@ a test that writes to the live store reaches every one of them. Point
 everything at scratch paths instead:
 
 ```sh
-inkling --config /tmp/ink/config.toml --state /tmp/ink/state.json \
-  --watches /tmp/ink/watches.json \
-  --log-dir /tmp/ink/logs status
+inkling --config /tmp/ink/config.toml --state /tmp/ink status
 ```
 
 Never write to `~/.local/state/inkling` from a test, and never kill a resident

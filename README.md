@@ -584,9 +584,8 @@ Everything lives in `$XDG_STATE_HOME/inkling/` (usually `~/.local/state/inkling/
   wrote. It is disposable: `rm recall.db*` starts it over, forgetting the history and nothing
   else.
 
-`recall.db` and the resident server's lock and status file sit beside `watches.json`, so
-`--watches` moves them with it, and `--recall` moves the index on its own. `--state` moves its own
-file.
+The resident server's lock and status file, and `logs/`, sit there too. `--state DIR` moves all of
+it; `--log-dir` moves the logs on their own.
 
 ## Design notes
 

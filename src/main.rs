@@ -43,21 +43,16 @@ struct Common {
     /// Config file. Defaults to $XDG_CONFIG_HOME/inkling/config.toml
     #[arg(long, short, global = true)]
     config: Option<PathBuf>,
-    /// Cached Slack lookups: channel ids, and your own user id. Defaults to
-    /// $XDG_STATE_HOME/inkling/state.json
-    #[arg(long, global = true)]
+    /// The directory inkling keeps its files in: watches, the Slack lookup
+    /// cache, the recall index, the server's lock, and logs. Defaults to
+    /// $XDG_STATE_HOME/inkling
+    #[arg(long, global = true, value_name = "DIR", value_parser = state_dir)]
     state: Option<PathBuf>,
-    /// Watches and their events. Defaults to $XDG_STATE_HOME/inkling/watches.json
-    #[arg(long, global = true)]
-    watches: Option<PathBuf>,
-    /// The recall index. Defaults to recall.db beside the watches file.
-    #[arg(long, global = true)]
-    recall: Option<PathBuf>,
     /// More detail; repeat for more (-vv).
     #[arg(long, short, global = true, action = clap::ArgAction::Count)]
     verbose: u8,
-    /// Where daily log files go, kept for 30 days. Defaults to
-    /// $XDG_STATE_HOME/inkling/logs; "off" disables file logging.
+    /// Where daily log files go, kept for 30 days. Defaults to logs/ in the
+    /// state directory; "off" disables file logging.
     #[arg(long, global = true)]
     log_dir: Option<String>,
 }
@@ -67,15 +62,7 @@ impl Common {
     /// downstream — including a spawned server, which runs from `/` — names
     /// the same files.
     fn anchored(mut self, cwd: &std::path::Path) -> Self {
-        for path in [
-            &mut self.config,
-            &mut self.state,
-            &mut self.watches,
-            &mut self.recall,
-        ]
-        .into_iter()
-        .flatten()
-        {
+        for path in [&mut self.config, &mut self.state].into_iter().flatten() {
             *path = cwd.join(&*path);
         }
         if let Some(dir) = self.log_dir.as_mut().filter(|dir| *dir != "off") {
@@ -83,6 +70,26 @@ impl Common {
         }
         self
     }
+
+    /// `--state`, or the default every file inkling writes lives in.
+    fn state_dir(&self) -> PathBuf {
+        self.state
+            .clone()
+            .unwrap_or_else(inkling::default_state_dir)
+    }
+}
+
+/// `--state` once took the Slack cache's file; refuse a file, rather than
+/// make a directory beside it and silently start from nothing.
+fn state_dir(value: &str) -> Result<PathBuf, String> {
+    let path = PathBuf::from(value);
+    if path.is_file() || path.extension().is_some_and(|e| e == "json") {
+        return Err(format!(
+            "--state now names a directory, which holds watches.json, \
+             state.json, recall.db and logs/; give the one {value} is in"
+        ));
+    }
+    Ok(path)
 }
 
 #[derive(Subcommand)]
@@ -469,7 +476,7 @@ fn log_directory(common: &Common) -> Option<PathBuf> {
     match common.log_dir.as_deref() {
         Some("off") => None,
         Some(dir) => Some(PathBuf::from(dir)),
-        None => Some(inkling::default_state_dir().join("logs")),
+        None => Some(common.state_dir().join("logs")),
     }
 }
 
@@ -574,7 +581,7 @@ fn run(cli: &Cli, counted: &mut Counted) -> Result<i32, String> {
         }
         // A broken config mustn't fail the install that rings.
         Command::Serve { ring: true } => {
-            inkling::serve::ring(&inkling::serve::Config::in_dir(serve_dir(&cli.common)).doorbell);
+            inkling::serve::ring(&inkling::serve::Config::in_dir(cli.common.state_dir()).doorbell);
             return Ok(0);
         }
         // Before the config load, so a config that won't parse is this hook's
@@ -630,12 +637,7 @@ fn run(cli: &Cli, counted: &mut Counted) -> Result<i32, String> {
 
     // A missing file is not an error: every field has a working default.
     let config = Config::load(&path).map_err(|e| e.to_string())?;
-    let store = JsonStore::new(
-        cli.common
-            .state
-            .clone()
-            .unwrap_or_else(|| inkling::default_state_dir().join("state.json")),
-    );
+    let store = JsonStore::new(cli.common.state_dir().join("state.json"));
 
     match &cli.command {
         // Handled above, before the config load they don't need.
@@ -1484,24 +1486,16 @@ fn reader_named(
 
 /// Where the server keeps its lock and its status file.
 ///
-/// Beside the watch store rather than at a fixed path, so pointing
-/// `--watches` at a scratch directory moves the whole server with it instead
-/// of leaving a test talking to the real one's lock.
+/// In the state directory rather than at a fixed path, so pointing `--state`
+/// at a scratch directory moves the whole server with it instead of leaving a
+/// test talking to the real one's lock.
 fn serve_config(config: &Config, common: &Common) -> inkling::serve::Config {
     inkling::serve::Config {
         interval: config.serve.interval,
         idle_after: config.serve.idle_after,
         max_lifetime: config.serve.max_lifetime,
-        ..inkling::serve::Config::in_dir(serve_dir(common))
+        ..inkling::serve::Config::in_dir(common.state_dir())
     }
-}
-
-fn serve_dir(common: &Common) -> PathBuf {
-    watch_store(common)
-        .path()
-        .parent()
-        .map(std::path::Path::to_path_buf)
-        .unwrap_or_else(inkling::default_state_dir)
 }
 
 /// Wake the running server, or start one if there is now a reason for one.
@@ -1789,8 +1783,6 @@ fn serve_args(common: &Common) -> Vec<String> {
     for (flag, value) in [
         ("--config", path(&common.config)),
         ("--state", path(&common.state)),
-        ("--watches", path(&common.watches)),
-        ("--recall", path(&common.recall)),
         ("--log-dir", common.log_dir.clone()),
     ] {
         if let Some(value) = value {
@@ -1877,24 +1869,12 @@ fn recall_summary(recall: &inkling::recall::Recall, now: DateTime<Utc>) -> Strin
     }
 }
 
-/// `--recall`, or `recall.db` beside the watch store in use, as the server's
-/// files are (`serve_dir`): a scratch `--watches` mustn't write into the live
-/// index.
 fn recall_store(common: &Common) -> inkling::recall::Recall {
-    inkling::recall::Recall::new(common.recall.clone().unwrap_or_else(|| {
-        let mut path = watch_store(common).path().to_path_buf();
-        path.set_file_name("recall.db");
-        path
-    }))
+    inkling::recall::Recall::new(common.state_dir().join("recall.db"))
 }
 
 fn watch_store(common: &Common) -> inkling::adapters::watches_json::WatchStore {
-    inkling::adapters::watches_json::WatchStore::new(
-        common
-            .watches
-            .clone()
-            .unwrap_or_else(|| inkling::default_state_dir().join("watches.json")),
-    )
+    inkling::adapters::watches_json::WatchStore::new(common.state_dir().join("watches.json"))
 }
 
 /// The same targets `wait` takes, plus Jira issues, Slack messages, Slack
@@ -2769,16 +2749,14 @@ mod tests {
             "inkling",
             "status",
             "--config=c.toml",
-            "--state=s.json",
-            "--watches=/abs/w.json",
+            "--state=/abs/state",
             "--log-dir=logs",
         ])
         .unwrap();
         let common = cli.common.anchored(std::path::Path::new("/work"));
         let path = |p: &Option<std::path::PathBuf>| p.as_ref().unwrap().display().to_string();
         assert_eq!(path(&common.config), "/work/c.toml");
-        assert_eq!(path(&common.state), "/work/s.json");
-        assert_eq!(path(&common.watches), "/abs/w.json");
+        assert_eq!(path(&common.state), "/abs/state");
         assert_eq!(common.log_dir.as_deref(), Some("/work/logs"));
 
         let off = super::Cli::try_parse_from(["inkling", "status", "--log-dir=off"]).unwrap();
@@ -3054,7 +3032,6 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let config = dir.join("config.toml");
         std::fs::write(&config, "this is [not toml").unwrap();
-        let watches = dir.join("watches.json");
 
         let cli = super::Cli::try_parse_from([
             "inkling".as_ref(),
@@ -3062,8 +3039,8 @@ mod tests {
             "--ring".as_ref(),
             "--config".as_ref(),
             config.as_os_str(),
-            "--watches".as_ref(),
-            watches.as_os_str(),
+            "--state".as_ref(),
+            dir.as_os_str(),
         ])
         .unwrap();
         let started = std::time::Instant::now();
@@ -3895,48 +3872,55 @@ mod tests {
     }
 
     #[test]
-    fn recall_sits_beside_the_watches_in_use_unless_moved() {
-        let recall = |args: &[&str]| {
-            let cli = <super::Cli as clap::Parser>::parse_from(
-                ["inkling"].iter().chain(args).chain(&["status"]),
+    fn every_file_sits_in_the_state_directory() {
+        let cli =
+            <super::Cli as clap::Parser>::parse_from(["inkling", "--state", "/scratch", "status"]);
+        let common = &cli.common;
+        let serving = super::serve_config(&inkling::config::Config::default(), common);
+        let paths = [
+            super::watch_store(common).path().to_path_buf(),
+            super::recall_store(common).path().to_path_buf(),
+            super::log_directory(common).unwrap(),
+            serving.lock,
+        ];
+        for path in paths {
+            assert_eq!(
+                path.parent(),
+                Some(std::path::Path::new("/scratch")),
+                "{path:?}"
             );
-            super::recall_store(&cli.common).path().to_path_buf()
-        };
-        assert_eq!(
-            recall(&["--watches", "/scratch/w.json"]),
-            std::path::Path::new("/scratch/recall.db")
-        );
-        assert_eq!(
-            recall(&[
-                "--watches",
-                "/scratch/w.json",
-                "--recall",
-                "/elsewhere/r.db"
-            ]),
-            std::path::Path::new("/elsewhere/r.db")
-        );
+        }
     }
 
     #[test]
-    fn a_spawned_server_writes_recall_where_its_spawner_does() {
+    fn a_state_file_is_refused_now_that_state_is_a_directory() {
+        let parse = |state: &str| {
+            <super::Cli as clap::Parser>::try_parse_from(["inkling", "--state", state, "status"])
+                .map(|cli| cli.common.state)
+        };
+        let error = parse("/scratch/state.json").err().unwrap().to_string();
+        assert!(error.contains("--state now names a directory"), "{error}");
+        let file = std::env::temp_dir().join(format!("inkling-state-{}", std::process::id()));
+        std::fs::write(&file, "{}").unwrap();
+        let refused = parse(file.to_str().unwrap()).is_err();
+        let _ = std::fs::remove_file(&file);
+        assert!(refused, "an existing file is refused, whatever its name");
+        assert_eq!(parse("/scratch").unwrap(), Some("/scratch".into()));
+    }
+
+    #[test]
+    fn a_spawned_server_writes_where_its_spawner_does() {
         let cli = <super::Cli as clap::Parser>::parse_from([
             "inkling",
-            "--watches",
-            "/scratch/w.json",
-            "--recall",
-            "/scratch/recall.db",
+            "--state",
+            "/scratch",
+            "--log-dir",
+            "off",
             "status",
         ]);
-        let args = super::serve_args(&cli.common);
         assert_eq!(
-            args,
-            [
-                "serve",
-                "--watches",
-                "/scratch/w.json",
-                "--recall",
-                "/scratch/recall.db"
-            ]
+            super::serve_args(&cli.common),
+            ["serve", "--state", "/scratch", "--log-dir", "off"]
         );
     }
 }
