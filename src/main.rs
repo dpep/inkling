@@ -1354,7 +1354,7 @@ fn wait_targets(
     // Ranked, so the refusal for a mix of kinds doesn't depend on their order.
     let refused = references.iter().filter_map(|reference| match reference {
         Reference::GitHub { .. } => None,
-        Reference::SlackChannel { .. } => Some((
+        Reference::SlackChannel { .. } | Reference::SlackInbox { .. } => Some((
             0,
             format!("{reference}: wait takes pull requests and GitHub issues, not channels"),
         )),
@@ -1957,6 +1957,11 @@ fn watch_target(
         });
         return printed.cloned().map_or_else(|| named(target), Ok);
     }
+    match target.to_lowercase().as_str() {
+        "slack:dms" => return Ok(Reference::SlackInbox { mentions: false }),
+        "slack:mentions" => return Ok(Reference::SlackInbox { mentions: true }),
+        _ => {}
+    }
     // The form inkling prints a named channel in, which `unwatch` takes back.
     if let Some(name) = target.strip_prefix("slack:#") {
         return named(&format!("#{name}"));
@@ -1969,8 +1974,8 @@ fn watch_target(
         }
         Target::Channel(word) => Err(format!(
             "{word}: {verb} takes pull requests, Jira issues, Slack messages, \
-             Slack channels and texts — a channel is #name, its id, or its link; \
-             texts are text:name, text:number or text:address"
+             Slack channels, slack:dms, slack:mentions and texts — a channel is #name, \
+             its id, or its link; texts are text:name, text:number or text:address"
         )),
         Target::Reference(Reference::SlackChannel { channel: id, .. }) => named(&id),
         Target::Reference(reference) => Ok(reference),
@@ -3348,6 +3353,21 @@ mod tests {
                 name: None,
             },
         })
+    }
+
+    #[test]
+    fn every_dm_or_mention_is_watched_in_any_case_but_not_waited_on() {
+        for (target, watched) in [
+            ("slack:dms", "slack:dms"),
+            ("slack:DMs", "slack:dms"),
+            ("slack:mentions", "slack:mentions"),
+        ] {
+            assert_eq!(
+                watch_target(target, "watch", &hosts(), &[], &named).map(|r| r.to_string()),
+                Ok(watched.to_string())
+            );
+        }
+        assert!(wait_targets(&["slack:dms".to_string()], &hosts(), &[]).is_err());
     }
 
     #[test]

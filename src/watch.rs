@@ -349,7 +349,9 @@ impl Poller<'_> {
                 Reference::GitHub { .. } => pulls.push(reference.clone()),
                 Reference::JiraIssue { key } => keys.push(key.clone()),
                 Reference::SlackMessage { .. } => messages.push(reference.clone()),
-                Reference::SlackChannel { .. } => channels.push(reference.clone()),
+                Reference::SlackChannel { .. } | Reference::SlackInbox { .. } => {
+                    channels.push(reference.clone())
+                }
                 Reference::Texts { .. } | Reference::AllTexts { .. } => {
                     texts.push(reference.clone())
                 }
@@ -530,8 +532,10 @@ impl Poller<'_> {
     ) {
         let watches = self.store.read();
         for reference in references {
-            let Reference::SlackChannel { channel, .. } = reference else {
-                continue;
+            let read = |oldest: Option<&str>| match reference {
+                Reference::SlackChannel { channel, .. } => slack.channel(channel, oldest),
+                Reference::SlackInbox { mentions } => slack.inbox(*mentions, oldest),
+                _ => Err(RefError::Other("not a channel".into())),
             };
             let watch = watches.watches.get(&reference.key());
             let before = match watch {
@@ -552,7 +556,7 @@ impl Poller<'_> {
             let oldest = before
                 .as_ref()
                 .map(|newest| newest.as_deref().or(began.as_deref()).unwrap_or("0"));
-            match slack.channel(channel, oldest) {
+            match read(oldest) {
                 Ok(status) => {
                     let newest = status
                         .arrived
@@ -687,6 +691,11 @@ mod tests {
                     )
                 })
                 .collect())
+        }
+
+        /// The posts, as if every one were to the reader.
+        fn inbox(&self, _: bool, oldest: Option<&str>) -> Result<ChannelStatus, RefError> {
+            self.channel("", oldest)
         }
 
         fn channel(&self, _: &str, oldest: Option<&str>) -> Result<ChannelStatus, RefError> {
@@ -951,6 +960,29 @@ mod tests {
         assert_eq!(polled.events[0].axis, Axis::Replies);
         assert_eq!(polled.events[0].detail.as_deref(), Some("@alice"));
         assert!(polled.events[0].receipt_for.is_empty());
+    }
+
+    #[test]
+    fn a_dm_is_news_to_a_watch_on_every_dm() {
+        let h = Harness::new("dms");
+        let dms = Reference::SlackInbox { mentions: false };
+        h.slack
+            .posts
+            .borrow_mut()
+            .insert("1786596000.000001".into(), "U9".into());
+        h.watch(&dms);
+        assert!(h.poll().events.is_empty(), "baseline");
+
+        h.clock
+            .advance(crate::adapters::watches_json::SLACK_READ_FLOOR);
+        h.slack
+            .posts
+            .borrow_mut()
+            .insert("1786596100.000001".into(), "U1".into());
+        let polled = h.poll();
+        assert_eq!(polled.events.len(), 1);
+        assert_eq!(polled.events[0].reference, dms);
+        assert_eq!(polled.events[0].detail.as_deref(), Some("@alice"));
     }
 
     #[test]

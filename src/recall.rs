@@ -767,7 +767,8 @@ fn url(reference: &Reference) -> Option<String> {
         | Reference::SlackMessage { .. }
         | Reference::SlackChannel { .. }
         | Reference::Texts { .. }
-        | Reference::AllTexts { .. } => None,
+        | Reference::AllTexts { .. }
+        | Reference::SlackInbox { .. } => None,
     }
 }
 

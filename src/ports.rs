@@ -165,6 +165,13 @@ pub trait MessageProvider {
     fn channel(&self, _channel: &str, _oldest: Option<&str>) -> Result<ChannelStatus, RefError> {
         Err(RefError::Other("channels are not read here".into()))
     }
+
+    /// Messages to the reader from anyone else after `oldest` (exclusive):
+    /// their DMs, or with `mentions` what @mentions them. With `None` just the
+    /// newest, for a baseline.
+    fn inbox(&self, _mentions: bool, _oldest: Option<&str>) -> Result<ChannelStatus, RefError> {
+        Err(RefError::Other("the inbox is not read here".into()))
+    }
 }
 
 /// Whose texts a read is for.

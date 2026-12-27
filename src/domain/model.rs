@@ -66,6 +66,10 @@ pub enum Reference {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         asked: Option<String>,
     },
+    /// Every Slack DM and group DM to the reader, `slack:dms`, or every
+    /// message that @mentions them, `slack:mentions`: read by search, so
+    /// who wrote is the news.
+    SlackInbox { mentions: bool },
     /// Texts from anyone, `text:*`, or from anyone Contacts doesn't have,
     /// `text:unknown`. Who sent them is the news, so it is read each time.
     AllTexts { unknown: bool },
@@ -98,6 +102,7 @@ impl Reference {
             Reference::JiraIssue { .. } => Source::Jira,
             Reference::SlackMessage { .. } | Reference::SlackChannel { .. } => Source::Slack,
             Reference::Texts { .. } | Reference::AllTexts { .. } => Source::Texts,
+            Reference::SlackInbox { .. } => Source::Slack,
         }
     }
 
@@ -210,6 +215,8 @@ impl fmt::Display for Reference {
                 numbers => write!(f, "text:{name} ({})", numbers.join(", ")),
             },
             Reference::Texts { handles, .. } => write!(f, "text:{}", shown(handles).join(",")),
+            Reference::SlackInbox { mentions: false } => write!(f, "slack:dms"),
+            Reference::SlackInbox { mentions: true } => write!(f, "slack:mentions"),
             Reference::AllTexts { unknown: false } => write!(f, "text:*"),
             Reference::AllTexts { unknown: true } => write!(f, "text:unknown"),
         }

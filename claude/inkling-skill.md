@@ -35,6 +35,7 @@ inkling watch github.com/owner/repo#12   # a PR or issue, or its URL
 inkling watch PROJ-123                   # Jira: a key or a browse URL
 inkling watch https://acme.slack.com/archives/C0123ABCD/p1786596050245879   # a Slack message
 inkling watch '#incidents' --ttl 7d      # a whole Slack channel (quote the #)
+inkling watch slack:dms --ttl 7d         # every Slack DM to the user; or slack:mentions
 inkling watch text:Pat --ttl 7d          # someone's texts: a name, +phone or email
 inkling watch                            # list what's watched
 inkling unwatch <ref>
@@ -60,7 +61,8 @@ wrapper like `timeout` or `env`; one quoted as another program's argument
 doesn't. A link in a `--body`, `--title` or `--subject` starts no watch.
 
 Watch by hand only when your work depends on something you haven't touched.
-A Slack channel or a person's texts are never watched for you.
+A Slack channel, the user's DMs or mentions, or a person's texts are never
+watched for you.
 
 Watch texts only when the user asks to hear from someone: "tell me when Pat
 texts", "watch for a message from Pat". A name resolves through Contacts to
@@ -109,6 +111,7 @@ Look the command up here instead of working out what happened:
 | `host/o/r#n \| checks … → failure: …` (no job) | `gh pr checks n --repo host/o/r` |
 | `slack:C/TS \| N reactions …` | `slack_read_thread channel_id=C message_ts=TS` (or the `(thread ROOT)` ts) |
 | `slack:C/TS \| N replies …` | `slack_read_thread` as above (plus `oldest=TS` on a `(thread ROOT)` line), and `slack_read_channel channel_id=C oldest=TS`: a reply is in the thread or later in the conversation |
+| `slack:dms \| N messages from … (after A)` or `slack:mentions …` | `slack_search_public_and_private` with `channel_types=im,mpim` (or `keywords=["<@their id>"]`), `after=` A's whole seconds, `sort=timestamp` |
 | `slack:C \| N messages … (after A)` | `slack_read_channel channel_id=C oldest=A`; a `slack:#name` line gives the id first: `(C…, after A)` |
 | `text:Name (+1…) \| N messages`, `text:+1… (Name) \| N messages`, or `text:* \| N messages from …` | your tool for texts (e.g. a text-messages skill): that person's latest N, across every conversation with them; a `+1…` number is written as Messages has it |
 
