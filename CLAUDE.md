@@ -43,7 +43,7 @@ surprises count too. Don't fix silently.
   live behind the hooks until you install it, and a stale install means
   testing last week's tool.
 - The hooks may be running in your own Claude Code session. Test against
-  scratch paths (`--config`, `--state`, `--watches`, `--waits`, `--log-dir`),
+  scratch paths (`--config`, `--state`, `--log-dir`),
   never the live `~/.local/state/inkling`, and never kill a server you didn't
   start.
 - For live CI experiments, make a private scratch repo rather than pushing red

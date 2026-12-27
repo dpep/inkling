@@ -181,19 +181,11 @@ impl Config {
             executable: None,
         }
     }
-
-    /// Beside `state.json`, like every other file inkling keeps.
-    pub fn default_dir() -> PathBuf {
-        crate::adapters::store_json::JsonStore::default_path()
-            .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_else(std::env::temp_dir)
-    }
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self::in_dir(Self::default_dir())
+        Self::in_dir(crate::default_state_dir())
     }
 }
 

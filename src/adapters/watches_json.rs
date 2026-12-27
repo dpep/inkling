@@ -1277,13 +1277,6 @@ impl WatchStore {
         Self { path: path.into() }
     }
 
-    /// `$XDG_STATE_HOME/inkling/watches.json`, beside `state.json`.
-    pub fn default_path() -> PathBuf {
-        let mut path = crate::adapters::store_json::JsonStore::default_path();
-        path.set_file_name("watches.json");
-        path
-    }
-
     pub fn path(&self) -> &Path {
         &self.path
     }

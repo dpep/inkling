@@ -3,7 +3,10 @@
 ## Unreleased
 
 **Upgrading.** `watches.json` becomes version 8 on its first write; an older build then leaves it
-alone and says so. Update every copy of `inkling` on the machine.
+alone and says so. Update every copy of `inkling` on the machine. `--watches` and `--recall` are
+gone, and `--state` now names a directory: pass the directory a script's files are in.
+`config show`, `config path` and `config init` are gone: `inkling status` names the files in use
+and whether GitHub credentials resolve, and `inkling config` lists every setting.
 
 ### New
 
@@ -16,6 +19,14 @@ alone and says so. Update every copy of `inkling` on the machine.
   give a number or address, or `'text:*'` for anyone and `text:unknown` for anyone not in Contacts,
   whose news names who wrote. The message itself is never pushed. Needs Full Disk Access for your
   terminal.
+
+### Changed
+
+- **`--state DIR` is the one place inkling writes**: `watches.json`, `state.json`, `recall.db`, the
+  server's files and `logs/`. It defaults to `~/.local/state/inkling`, where they already are. A
+  `--state` that names a file is refused.
+- **`inkling config` lists every setting**, with its value and its default. `inkling status` now
+  names the config file, the state directory and the logs in use.
 
 ### Fixed
 

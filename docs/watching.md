@@ -1694,8 +1694,8 @@ How rows get there:
   write would create it in, so an index that can never fill doesn't read as
   empty. It also says when the index was last written, which is how a hook
   that stopped running shows.
-- **It sits beside the watch store in use**, as the server's files do, so a
-  scratch `--watches` never writes into the live index.
+- **It sits in the state directory in use**, as the watch store and the
+  server's files do, so a scratch `--state` never writes into the live index.
 - **It is disposable.** It holds only what Inkling has already seen, so
   `rm recall.db*` is the fix for a damaged one, and read errors say so.
 

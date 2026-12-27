@@ -299,13 +299,6 @@ impl Tally {
     }
 }
 
-pub fn default_log_directory() -> PathBuf {
-    crate::adapters::store_json::JsonStore::default_path()
-        .parent()
-        .map(|p| p.join("logs"))
-        .unwrap_or_else(|| std::env::temp_dir().join("inkling-logs"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -523,10 +516,5 @@ mod tests {
         assert_eq!(Tally::of(recent.iter().map(String::as_str)).subscribed, 1);
         assert_eq!(Tally::of(recent.iter().map(String::as_str)).errors, 1);
         assert_eq!(recent.len(), 3, "{recent:?}");
-    }
-
-    #[test]
-    fn the_log_directory_sits_beside_the_state_file() {
-        assert!(default_log_directory().ends_with("inkling/logs"));
     }
 }
