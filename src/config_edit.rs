@@ -1,11 +1,11 @@
 //! Reading and writing individual config keys.
 //!
-//! `toml_edit` rather than a serde round-trip, because the starter config is
-//! mostly comments explaining the choices — rewriting the file through a
+//! `toml_edit` rather than a serde round-trip, because a config file's
+//! comments explain its choices — rewriting the file through a
 //! struct would throw all of that away on the first `config set`.
 //!
 //! These operate on the *file*. Effective values, including everything the
-//! file doesn't mention, come from `inkling config` instead.
+//! file doesn't mention, are `Config::settings`, which `inkling config` lists.
 
 use crate::config::{Config, RETIRED};
 use std::path::Path;
@@ -311,8 +311,8 @@ idle_after = "5m"
 
     #[test]
     fn setting_preserves_comments() {
-        // The starter config is mostly comments; losing them on the first
-        // edit would be worse than not having the command.
+        // A config's comments explain it; losing them on the first edit
+        // would be worse than not having the command.
         let mut d = doc();
         set(&mut d, "github.token_command", "op read x").unwrap();
         let out = d.to_string();

@@ -502,7 +502,7 @@ can't be written if it can't.
 ## Status and logs
 
 ```sh
-inkling status              # watches, the server, who's subscribed, credentials, recall
+inkling status              # watches, the server, who's subscribed, credentials, files in use
 inkling logs -f             # -n, -g (a substring, not a regex), --path
 ```
 
@@ -515,39 +515,29 @@ inkling logs | tztr
 
 ## Config
 
-Every field has a working default. To change one:
+Every field has a working default. To see them, or change one:
 
 ```sh
-inkling config              # which files are in use, and whether credentials work
-inkling config path
-inkling config init         # write a starter file
+inkling config              # every setting: its value and its default
 inkling config get github.token_command
 inkling config set github.ignore_checks 'merge-lock, label-policy'
 inkling config set github.token_env ''   # empty removes the key
 ```
 
-`get` and `set` operate on the file, which holds only what you've changed. Types are inferred
-(`true`/`false`, integers, comma-separated lists, otherwise a string, which is what durations like
-`20m` need). Comments survive edits, and an edit that would make the config invalid is refused.
+The file is `$XDG_CONFIG_HOME/inkling/config.toml` (usually `~/.config/inkling/config.toml`;
+`inkling status` names the one in use). `get` and `set` operate on it, and it holds only what you've
+changed: `set` creates it. Types are inferred (`true`/`false`, integers, comma-separated or
+bracketed lists, otherwise a string, which is what durations like `20m` need). Comments survive
+edits, and an edit that would make the config invalid is refused.
 
-`inkling config init` writes `$XDG_CONFIG_HOME/inkling/config.toml` (usually
-`~/.config/inkling/config.toml`):
+The settings worth knowing:
 
-```toml
-# Inkling — tells an agent when something it cares about changes.
-# Every field here has a default; this file is a starting point, not a schema.
-
-[github]
-token_command = "gh auth token"   # or token_env = "GITHUB_TOKEN"
-# Exact check names that never turn a pull request red or hold it pending.
-# ignore_checks = ["merge-lock"]
-
-# The resident server, started by `subscribe` or `watch` when needed.
-[serve]
-# interval = "15s"      # the shortest nap; otherwise it sleeps until a watch is due
-# idle_after = "5m"     # how long with nothing to do before it stands down
-# max_lifetime = "24h"  # how long one process runs before a fresh one takes over
-```
+- `github.token_command` (default `gh auth token`) or `github.token_env` names where the token
+  comes from; never the token itself.
+- `github.ignore_checks`: exact check names that never turn a pull request red or hold it pending.
+- `serve.interval` (`15s`): the resident server's shortest nap; otherwise it sleeps until a watch
+  is due. `serve.idle_after` (`5m`): how long with nothing to do before it stands down.
+  `serve.max_lifetime` (`24h`): how long one process runs before a fresh one takes over.
 
 Texts need no config. Their databases can be moved, for testing:
 
