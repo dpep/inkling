@@ -1944,18 +1944,13 @@ fn watch_target(
     let target = target.trim();
     match parse_target(target, hosts)? {
         Target::Texts(who) => {
-            // The form inkling prints texts in, or just the name in it, taken
-            // back as it is: the person's contact may have changed since.
+            // What is watched, by the form inkling prints it in or the one
+            // it says to watch it by, taken back as it is: the person's
+            // contact may have changed since.
             let target = format!("text:{who}");
-            let printed = known.iter().find(|r| match r {
-                Reference::Texts { name, asked, .. } => {
-                    r.to_string().eq_ignore_ascii_case(&target)
-                        || (asked.is_none()
-                            && name.as_ref().is_some_and(|name| {
-                                format!("text:{name}").eq_ignore_ascii_case(&target)
-                            }))
-                }
-                _ => false,
+            let printed = known.iter().find(|r| {
+                r.to_string().eq_ignore_ascii_case(&target)
+                    || r.target().eq_ignore_ascii_case(&target)
             });
             printed.cloned().map_or_else(|| named(&target), Ok)
         }
@@ -3410,7 +3405,7 @@ mod tests {
             ),
             (
                 "text:+14155550101",
-                same("slack:text:+14155550101"),
+                same("text:+14155550101 (Sam Roe)"),
                 watch_instead("text:+14155550101"),
             ),
             (
