@@ -446,6 +446,29 @@ fn is_zero(n: &u64) -> bool {
     *n == 0
 }
 
+/// How a watch ended, said on its reference's own axis as `watched → gone`
+/// or `watched → expired`. Stored as those words, so a reader asks
+/// `Event::ended` rather than comparing them: a Jira status may be named
+/// `expired` too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum End {
+    /// Missing from every reading for long enough.
+    Gone,
+    /// Its deadline passed.
+    Expired,
+}
+
+impl End {
+    const FROM: &'static str = "watched";
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            End::Gone => "gone",
+            End::Expired => "expired",
+        }
+    }
+}
+
 /// A change worth telling somebody about.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Transition {
@@ -471,6 +494,11 @@ pub struct Transition {
 }
 
 impl Transition {
+    /// The last news of a watch on `reference`.
+    pub fn ended(reference: &Reference, end: End) -> Self {
+        Self::new(Axis::of(reference), End::FROM, end.as_str())
+    }
+
     pub fn new(axis: Axis, from: impl Into<String>, to: impl Into<String>) -> Self {
         Self {
             axis,
@@ -688,6 +716,16 @@ impl Event {
             issue: false,
             audience: BTreeSet::new(),
         }
+    }
+
+    /// How the watch ended, when this is the news that it did.
+    pub fn ended(&self) -> Option<End> {
+        if self.axis != Axis::of(&self.reference) || self.from != End::FROM {
+            return None;
+        }
+        [End::Gone, End::Expired]
+            .into_iter()
+            .find(|end| self.to == end.as_str())
     }
 }
 
@@ -1178,6 +1216,43 @@ mod tests {
             name: None,
         };
         assert_eq!(Axis::of(&channel), Axis::State);
+    }
+
+    #[test]
+    fn only_the_news_a_watch_ended_reads_as_its_end() {
+        let at = DateTime::UNIX_EPOCH;
+        let jira = Reference::JiraIssue { key: "AI-7".into() };
+        let pr = Reference::github("github.com", "o", "r", 1);
+        let event = |reference: &Reference, moved| Event::new(1, at, reference.clone(), moved);
+        let cases = [
+            (
+                event(&jira, Transition::ended(&jira, End::Gone)),
+                Some(End::Gone),
+            ),
+            (
+                event(&pr, Transition::ended(&pr, End::Expired)),
+                Some(End::Expired),
+            ),
+            // A workflow may name a status anything.
+            (
+                event(&jira, Transition::new(Axis::Status, "Open", "expired")),
+                None,
+            ),
+            (
+                event(&pr, Transition::new(Axis::Checks, "watched", "gone")),
+                None,
+            ),
+        ];
+        for (event, end) in cases {
+            assert_eq!(
+                event.ended(),
+                end,
+                "{} {} → {}",
+                event.axis,
+                event.from,
+                event.to
+            );
+        }
     }
 
     #[test]

@@ -1337,42 +1337,55 @@ fn wait_targets(
     hosts: &[String],
     known: &[inkling::domain::model::Reference],
 ) -> Result<Vec<inkling::domain::model::Reference>, String> {
+    use inkling::domain::detect::{Target, parse_target};
     use inkling::domain::model::Reference;
 
-    // Named, not parsed: `text:` and the inbox would otherwise read as a
-    // malformed Slack link.
-    if let Some(target) = targets.iter().find(|t| {
-        let t = t.trim().to_lowercase();
-        t.starts_with("text:") || t == "slack:dms" || t == "slack:mentions"
-    }) {
-        return Err(format!(
+    let watch_instead = |target: &dyn std::fmt::Display| {
+        format!(
             "{target}: wait takes pull requests and GitHub issues — use \
              `inkling watch {target}` and `inkling events`"
-        ));
+        )
+    };
+    let mut references = Vec::new();
+    let mut unwaitable = None;
+    for target in targets {
+        let refusal = match parse_target(target, hosts)? {
+            Target::Reference(reference) => {
+                references.push(reference);
+                continue;
+            }
+            Target::Partial {
+                owner,
+                repo,
+                number,
+            } => {
+                references.push(complete(owner, repo, number, hosts, known)?);
+                continue;
+            }
+            Target::Texts(who) => watch_instead(&format!("text:{who}")),
+            Target::Channel(handle) => {
+                format!("{handle}: wait takes pull requests and GitHub issues, not channels")
+            }
+            Target::Unknown(word) => format!(
+                "{word}: not a pull request or GitHub issue — wait takes a URL, owner/repo#12, \
+                 or a shorter form matching something watched"
+            ),
+        };
+        unwaitable.get_or_insert(refusal);
     }
-    let (channels, references) = classify(targets, hosts, known)?;
-    if let Some(word) = channels.first() {
-        if word.starts_with('#') || slack_claude::looks_like_channel_id(word) {
-            return Err(format!(
-                "{word}: wait takes pull requests and GitHub issues, not channels"
-            ));
-        }
-        return Err(format!(
-            "{word}: not a pull request or GitHub issue — wait takes a URL, owner/repo#12, \
-             or a shorter form matching something watched"
-        ));
+    if let Some(refusal) = unwaitable {
+        return Err(refusal);
     }
     // Ranked, so the refusal for a mix of kinds doesn't depend on their order.
     let refused = references.iter().filter_map(|reference| match reference {
         Reference::GitHub { .. } => None,
-        Reference::SlackChannel { .. } | Reference::SlackInbox { .. } => Some((
+        Reference::SlackChannel { .. } => Some((
             0,
             format!("{reference}: wait takes pull requests and GitHub issues, not channels"),
         )),
-        Reference::Texts { .. } | Reference::AllTexts { .. } => Some((
-            0,
-            format!("{reference}: wait takes pull requests and GitHub issues, not texts"),
-        )),
+        Reference::SlackInbox { .. } | Reference::Texts { .. } | Reference::AllTexts { .. } => {
+            Some((0, watch_instead(reference)))
+        }
         Reference::SlackMessage { .. } => Some((
             1,
             format!(
@@ -1394,30 +1407,6 @@ fn wait_targets(
         return Err(refusal);
     }
     Ok(references)
-}
-
-fn classify(
-    targets: &[String],
-    hosts: &[String],
-    known: &[inkling::domain::model::Reference],
-) -> Result<(Vec<String>, Vec<inkling::domain::model::Reference>), String> {
-    use inkling::domain::detect::{Target, parse_target};
-
-    let mut channels = Vec::new();
-    let mut force = Vec::new();
-
-    for target in targets {
-        match parse_target(target, hosts)? {
-            Target::Channel(channel) => channels.push(channel),
-            Target::Reference(reference) => force.push(reference),
-            Target::Partial {
-                owner,
-                repo,
-                number,
-            } => force.push(complete(owner, repo, number, hosts, known)?),
-        }
-    }
-    Ok((channels, force))
 }
 
 /// What Claude Code exports to a session's hooks and its Bash commands.
@@ -1953,37 +1942,20 @@ fn watch_target(
     use inkling::domain::model::Reference;
 
     let target = target.trim();
-    if target.starts_with("text:") {
-        // The form inkling prints texts in, or just the name in it, taken back
-        // as it is: the person's contact may have changed since.
-        let printed = known.iter().find(|r| match r {
-            Reference::Texts { name, asked, .. } => {
-                r.to_string().eq_ignore_ascii_case(target)
-                    || (asked.is_none()
-                        && name.as_ref().is_some_and(|name| {
-                            format!("text:{name}").eq_ignore_ascii_case(target)
-                        }))
-            }
-            _ => false,
-        });
-        return printed.cloned().map_or_else(|| named(target), Ok);
-    }
-    match target.to_lowercase().as_str() {
-        "slack:dms" => return Ok(Reference::SlackInbox { mentions: false }),
-        "slack:mentions" => return Ok(Reference::SlackInbox { mentions: true }),
-        _ => {}
-    }
-    // The form inkling prints a named channel in, which `unwatch` takes back.
-    if let Some(name) = target.strip_prefix("slack:#") {
-        return named(&format!("#{name}"));
-    }
     match parse_target(target, hosts)? {
-        Target::Channel(handle)
-            if handle.starts_with('#') || slack_claude::looks_like_channel_id(&handle) =>
-        {
-            named(&handle)
+        Target::Texts(who) => {
+            // What is watched, by the form inkling prints it in or the one
+            // it says to watch it by, taken back as it is: the person's
+            // contact may have changed since.
+            let target = format!("text:{who}");
+            let printed = known.iter().find(|r| {
+                r.to_string().eq_ignore_ascii_case(&target)
+                    || r.target().eq_ignore_ascii_case(&target)
+            });
+            printed.cloned().map_or_else(|| named(&target), Ok)
         }
-        Target::Channel(word) => Err(format!(
+        Target::Channel(handle) => named(&handle),
+        Target::Unknown(word) => Err(format!(
             "{word}: {verb} takes pull requests, Jira issues, Slack messages, \
              Slack channels, slack:dms, slack:mentions and texts — a channel is #name, \
              its id, or its link; texts are text:name, text:number or text:address"
@@ -2866,8 +2838,8 @@ mod tests {
     }
 
     use super::{
-        classify, ellipsize, finished_already, parse_when_at, present, recall_lines, recall_words,
-        unread, wait_targets, watch_target, watch_targets,
+        ellipsize, finished_already, parse_when_at, present, recall_lines, recall_words, unread,
+        wait_targets, watch_target, watch_targets,
     };
     use chrono::{DateTime, TimeDelta, Utc};
     use inkling::adapters::watches_json::Watches;
@@ -3057,10 +3029,6 @@ mod tests {
                 watch_target(target, "watch", &hosts(), known, &named).map(|r| r.to_string()),
             ),
             ("wait", wait_targets(&one, &hosts(), known).map(names)),
-            (
-                "run",
-                classify(&one, &hosts(), known).map(|(_, references)| names(references)),
-            ),
         ]
     }
 
@@ -3367,20 +3335,149 @@ mod tests {
     }
 
     #[test]
-    fn every_dm_or_mention_is_watched_in_any_case_but_not_waited_on() {
-        for (target, watched) in [
-            ("slack:dms", "slack:dms"),
-            ("slack:DMs", "slack:dms"),
-            ("slack:mentions", "slack:mentions"),
-        ] {
-            assert_eq!(
-                watch_target(target, "watch", &hosts(), &[], &named).map(|r| r.to_string()),
-                Ok(watched.to_string())
+    fn each_target_form_resolves_the_same_way_in_watch_unwatch_and_wait() {
+        // `ok` is what it names; `!` starts a refusal. The fake `named` shows
+        // what went to a lookup as `slack:<what>`.
+        let known = [
+            inkling::domain::model::Reference::Texts {
+                handles: vec!["4155550100".into()],
+                name: Some("Pat Doe".into()),
+                asked: None,
+            },
+            inkling::domain::model::Reference::Texts {
+                handles: vec!["4155550101".into()],
+                name: Some("Sam Roe".into()),
+                asked: Some("+14155550101".into()),
+            },
+        ];
+        let watch_instead = |t: &str| {
+            format!("!{t}: wait takes pull requests and GitHub issues — use `inkling watch {t}`")
+        };
+        let malformed_slack = |t: &str| format!("!{t}: looks like a Slack message but isn't one");
+        let takes = |t: &str, verb: &str| format!("!{t}: {verb} takes pull requests, Jira issues");
+        let not_channels =
+            |t: &str| format!("!{t}: wait takes pull requests and GitHub issues, not channels");
+        let not_a_pr = |t: &str| format!("!{t}: not a pull request or GitHub issue");
+        let same = |watched: &str| (watched.to_string(), watched.to_string());
+        let cases: Vec<(&str, (String, String), String)> = vec![
+            (
+                "text:Pat",
+                same("slack:text:Pat"),
+                watch_instead("text:Pat"),
+            ),
+            (
+                " text:Pat ",
+                same("slack:text:Pat"),
+                watch_instead("text:Pat"),
+            ),
+            (
+                "TEXT:Pat",
+                same("slack:text:Pat"),
+                watch_instead("text:Pat"),
+            ),
+            ("text:*", same("slack:text:*"), watch_instead("text:*")),
+            (
+                "text:unknown",
+                same("slack:text:unknown"),
+                watch_instead("text:unknown"),
+            ),
+            ("text:", same("slack:text:"), watch_instead("text:")),
+            // Taken back as inkling printed it, or by the name in it.
+            (
+                "text:Pat Doe",
+                same("text:Pat Doe (+14155550100)"),
+                watch_instead("text:Pat Doe"),
+            ),
+            (
+                "text:pat doe",
+                same("text:Pat Doe (+14155550100)"),
+                watch_instead("text:pat doe"),
+            ),
+            (
+                "text:Pat Doe (+14155550100)",
+                same("text:Pat Doe (+14155550100)"),
+                watch_instead("text:Pat Doe (+14155550100)"),
+            ),
+            (
+                "text:+14155550101 (Sam Roe)",
+                same("text:+14155550101 (Sam Roe)"),
+                watch_instead("text:+14155550101 (Sam Roe)"),
+            ),
+            (
+                "text:+14155550101",
+                same("text:+14155550101 (Sam Roe)"),
+                watch_instead("text:+14155550101"),
+            ),
+            (
+                "text:Sam Roe",
+                same("slack:text:Sam Roe"),
+                watch_instead("text:Sam Roe"),
+            ),
+            ("slack:dms", same("slack:dms"), watch_instead("slack:dms")),
+            ("SLACK:DMS", same("slack:dms"), watch_instead("slack:dms")),
+            (
+                "slack:Mentions",
+                same("slack:mentions"),
+                watch_instead("slack:mentions"),
+            ),
+            (
+                "slack:inbox",
+                (
+                    malformed_slack("slack:inbox"),
+                    malformed_slack("slack:inbox"),
+                ),
+                malformed_slack("slack:inbox"),
+            ),
+            ("slack:#eng", same("slack:#eng"), not_channels("#eng")),
+            ("#eng", same("slack:#eng"), not_channels("#eng")),
+            (
+                "C0123ABCD",
+                same("slack:C0123ABCD"),
+                not_channels("C0123ABCD"),
+            ),
+            (
+                "slack:C0123ABCD",
+                same("slack:C0123ABCD"),
+                not_channels("slack:C0123ABCD"),
+            ),
+            (
+                "eng",
+                (takes("eng", "watch"), takes("eng", "unwatch")),
+                not_a_pr("eng"),
+            ),
+            (
+                "text",
+                (takes("text", "watch"), takes("text", "unwatch")),
+                not_a_pr("text"),
+            ),
+            (
+                "AI-1",
+                same("AI-1"),
+                "!AI-1: wait takes pull requests and GitHub issues — for a Jira issue".into(),
+            ),
+        ];
+        let shown = |resolved: Result<String, String>| match resolved {
+            Ok(named) => named,
+            Err(refusal) => format!("!{refusal}"),
+        };
+        for (target, (watch, unwatch), wait) in cases {
+            let one = |verb| {
+                shown(watch_target(target, verb, &hosts(), &known, &named).map(|r| r.to_string()))
+            };
+            let waited = shown(
+                wait_targets(&[target.to_string()], &hosts(), &known).map(|r| format!("{r:?}")),
             );
-        }
-        for target in ["slack:dms", "text:Pat"] {
-            let error = wait_targets(&[target.to_string()], &hosts(), &[]).unwrap_err();
-            assert!(error.contains("inkling watch"), "{error}");
+            for (verb, got, want) in [
+                ("watch", one("watch"), watch),
+                ("unwatch", one("unwatch"), unwatch),
+                ("wait", waited, wait),
+            ] {
+                let matched = match want.starts_with('!') {
+                    true => got.starts_with(&want),
+                    false => got == want,
+                };
+                assert!(matched, "{verb} {target:?}: {got}");
+            }
         }
     }
 

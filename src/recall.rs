@@ -232,7 +232,9 @@ impl Recall {
                 let (posts, what) = match &sighting.standing {
                     Standing::Message { replies, .. } => (Some(replies), "replied"),
                     Standing::Channel { arrived, .. } => (Some(arrived), "posted"),
-                    _ => (None, ""),
+                    Standing::GitHub { .. }
+                    | Standing::JiraIssue { .. }
+                    | Standing::Texts { .. } => (None, ""),
                 };
                 for (ts, user) in posts.into_iter().flatten() {
                     let by = sighting.by.names.get(user).unwrap_or(user);

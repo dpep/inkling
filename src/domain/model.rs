@@ -99,13 +99,15 @@ impl Reference {
     /// A stream asked for by name — a channel, the inbox, someone's texts —
     /// which never finishes: it ends only at its deadline, and never pauses.
     pub fn is_standing(&self) -> bool {
-        matches!(
-            self,
+        match self {
             Reference::SlackChannel { .. }
-                | Reference::SlackInbox { .. }
-                | Reference::Texts { .. }
-                | Reference::AllTexts { .. }
-        )
+            | Reference::SlackInbox { .. }
+            | Reference::Texts { .. }
+            | Reference::AllTexts { .. } => true,
+            Reference::GitHub { .. }
+            | Reference::JiraIssue { .. }
+            | Reference::SlackMessage { .. } => false,
+        }
     }
 
     pub fn source(&self) -> Source {
@@ -135,7 +137,31 @@ impl Reference {
         match self {
             Reference::SlackChannel { channel, .. } => format!("slack:{channel}"),
             Reference::Texts { handles, .. } => format!("text:{}", handles.join(",")),
-            other => other.to_string(),
+            Reference::GitHub { .. }
+            | Reference::JiraIssue { .. }
+            | Reference::SlackMessage { .. }
+            | Reference::SlackInbox { .. }
+            | Reference::AllTexts { .. } => self.to_string(),
+        }
+    }
+
+    /// What `watch` takes back to name this again: the printed form, except
+    /// for a person's texts, which it names as asked, or by name.
+    pub fn target(&self) -> String {
+        match self {
+            Reference::Texts {
+                asked: Some(asked), ..
+            } => format!("text:{asked}"),
+            Reference::Texts {
+                name: Some(name), ..
+            } => format!("text:{name}"),
+            Reference::Texts { .. }
+            | Reference::GitHub { .. }
+            | Reference::JiraIssue { .. }
+            | Reference::SlackMessage { .. }
+            | Reference::SlackChannel { .. }
+            | Reference::SlackInbox { .. }
+            | Reference::AllTexts { .. } => self.to_string(),
         }
     }
 

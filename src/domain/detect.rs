@@ -28,14 +28,19 @@ pub enum Target {
         repo: Option<String>,
         number: u64,
     },
+    /// A person's texts, `text:who`: Contacts or the number says whose.
+    Texts(String),
+    /// A Slack channel by `#name` or id: a lookup says which, or its name.
     Channel(String),
+    /// None of the above.
+    Unknown(String),
 }
 
 /// Classify one positional argument.
 ///
-/// Order matters: a URL is unambiguous and wins, then the short form Inkling
-/// prints in its own output, then a bare number, then anything else is a
-/// channel.
+/// Order matters: inkling's own `text:` and `slack:` forms first, then a URL,
+/// which is unambiguous, then the short form Inkling prints in its own
+/// output, then a bare number, then a channel's handle or id.
 ///
 /// An argument that plainly means a pull request but doesn't parse is an
 /// error rather than a channel — `github.com/dpep/inklng#2` is a typo, not a
@@ -43,6 +48,18 @@ pub enum Target {
 pub fn parse_target(arg: &str, hosts: &[String]) -> Result<Target, String> {
     let trimmed = arg.trim();
 
+    if let Some(who) = strip_prefix_ignore_case(trimmed, "text:") {
+        return Ok(Target::Texts(who.to_string()));
+    }
+    match trimmed.to_lowercase().as_str() {
+        "slack:dms" => return Ok(Target::Reference(Reference::SlackInbox { mentions: false })),
+        "slack:mentions" => return Ok(Target::Reference(Reference::SlackInbox { mentions: true })),
+        _ => {}
+    }
+    // The form inkling prints a named channel in.
+    if let Some(name) = trimmed.strip_prefix("slack:#") {
+        return Ok(Target::Channel(format!("#{name}")));
+    }
     if let Some(reference) = detect(trimmed, hosts).into_iter().next() {
         return Ok(Target::Reference(reference));
     }
@@ -82,7 +99,16 @@ pub fn parse_target(arg: &str, hosts: &[String]) -> Result<Target, String> {
              like AI-123, or an .atlassian.net/browse/ URL"
         ));
     }
-    Ok(Target::Channel(trimmed.to_string()))
+    if trimmed.starts_with('#') || crate::domain::slack::is_channel(trimmed) {
+        return Ok(Target::Channel(trimmed.to_string()));
+    }
+    Ok(Target::Unknown(trimmed.to_string()))
+}
+
+fn strip_prefix_ignore_case<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = s.get(..prefix.len())?;
+    head.eq_ignore_ascii_case(prefix)
+        .then(|| &s[prefix.len()..])
 }
 
 /// `AI-123`, or the browse URL Jira puts in the address bar.
@@ -1397,16 +1423,101 @@ mod tests {
     }
 
     #[test]
-    fn channel_handles_still_parse_as_channels() {
-        assert_eq!(target("#eng").unwrap(), Target::Channel("#eng".into()));
-        assert_eq!(
-            target("eng-prs").unwrap(),
-            Target::Channel("eng-prs".into())
-        );
-        assert_eq!(
-            target("C012XYZ6789").unwrap(),
-            Target::Channel("C012XYZ6789".into())
-        );
+    fn inklings_own_forms_parse_ahead_of_everything_else() {
+        let inbox = |mentions| Target::Reference(Reference::SlackInbox { mentions });
+        let channel = |id: &str| {
+            Target::Reference(Reference::SlackChannel {
+                channel: id.into(),
+                name: None,
+            })
+        };
+        let cases = [
+            ("text:Pat", Target::Texts("Pat".into())),
+            (" TEXT:Pat Doe ", Target::Texts("Pat Doe".into())),
+            ("text:*", Target::Texts("*".into())),
+            ("text:", Target::Texts("".into())),
+            ("slack:dms", inbox(false)),
+            ("slack:DMs", inbox(false)),
+            ("slack:mentions", inbox(true)),
+            ("slack:#eng", Target::Channel("#eng".into())),
+            ("#eng", Target::Channel("#eng".into())),
+            ("C012XYZ6789", Target::Channel("C012XYZ6789".into())),
+            ("slack:C012XYZ6789", channel("C012XYZ6789")),
+            ("eng-prs", Target::Unknown("eng-prs".into())),
+            ("text", Target::Unknown("text".into())),
+        ];
+        for (arg, parsed) in cases {
+            assert_eq!(target(arg), Ok(parsed), "{arg:?}");
+        }
+        assert!(target("slack:inbox").is_err(), "a typo, not a channel");
+    }
+
+    #[test]
+    fn what_a_reference_says_to_watch_it_again_names_it() {
+        let texts = |name: Option<&str>, asked: Option<&str>| Reference::Texts {
+            handles: vec!["4155550100".into()],
+            name: name.map(Into::into),
+            asked: asked.map(Into::into),
+        };
+        // `None`: the same reference back; otherwise what a lookup resolves.
+        let cases = [
+            (Reference::github("github.com", "o", "r", 7), None),
+            (Reference::JiraIssue { key: "AI-1".into() }, None),
+            (
+                Reference::SlackMessage {
+                    channel: "C0123ABCD".into(),
+                    ts: "1786596050.245879".into(),
+                    thread: Some("1786596000.123456".into()),
+                },
+                None,
+            ),
+            (
+                Reference::SlackChannel {
+                    channel: "C0123ABCD".into(),
+                    name: None,
+                },
+                None,
+            ),
+            (
+                Reference::SlackChannel {
+                    channel: "C0123ABCD".into(),
+                    name: Some("eng".into()),
+                },
+                Some(Target::Channel("#eng".into())),
+            ),
+            (Reference::SlackInbox { mentions: false }, None),
+            (Reference::SlackInbox { mentions: true }, None),
+            (
+                texts(Some("Pat Doe"), None),
+                Some(Target::Texts("Pat Doe".into())),
+            ),
+            (
+                texts(Some("Pat Doe"), Some("+14155550100")),
+                Some(Target::Texts("+14155550100".into())),
+            ),
+            (
+                texts(None, None),
+                Some(Target::Texts("+14155550100".into())),
+            ),
+            (
+                Reference::AllTexts { unknown: false },
+                Some(Target::Texts("*".into())),
+            ),
+            (
+                Reference::AllTexts { unknown: true },
+                Some(Target::Texts("unknown".into())),
+            ),
+        ];
+        for (reference, resolved) in cases {
+            let parsed = target(&reference.target());
+            match (parsed, resolved) {
+                (Ok(Target::Reference(back)), None) => {
+                    assert!(back.same(&reference), "{reference}: {back}")
+                }
+                (parsed, Some(resolved)) => assert_eq!(parsed, Ok(resolved), "{reference}"),
+                (parsed, None) => panic!("{reference}: {parsed:?}"),
+            }
+        }
     }
 
     fn issue(key: &str) -> Target {
@@ -1435,12 +1546,12 @@ mod tests {
     }
 
     #[test]
-    fn lowercase_lookalikes_stay_channels() {
+    fn lowercase_lookalikes_are_not_jira_keys() {
         // Jira writes keys uppercase; accepting `eng-1` would swallow every
         // channel handle of that shape.
-        assert_eq!(target("eng-1").unwrap(), Target::Channel("eng-1".into()));
-        assert_eq!(target("AI").unwrap(), Target::Channel("AI".into()));
-        assert_eq!(target("AI-").unwrap(), Target::Channel("AI-".into()));
+        assert_eq!(target("eng-1").unwrap(), Target::Unknown("eng-1".into()));
+        assert_eq!(target("AI").unwrap(), Target::Unknown("AI".into()));
+        assert_eq!(target("AI-").unwrap(), Target::Unknown("AI-".into()));
     }
 
     #[test]
