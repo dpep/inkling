@@ -272,7 +272,8 @@ don't count: watch that message for them. A stretch busier than one page (100 me
 `at least 100`.
 
 A channel never finishes, so a standing watch wants a longer `--ttl` than the 72h default:
-`--ttl 7d`, `--ttl 30d`. There is no forever; watching again extends it. A busy channel is read
+`--ttl 7d`, `--ttl 30d`. There is no forever; watching again extends it, and running out says so:
+`slack:#incidents | state watched → expired`. A busy channel is read
 every 5 minutes, which can add up to a few dollars a day; a quiet one drops to hourly once it has
 sat still for a day.
 

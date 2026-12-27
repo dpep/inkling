@@ -7,6 +7,8 @@ alone and says so. Update every copy of `inkling` on the machine.
 
 ### New
 
+- **A standing watch says when it expires:** a channel, `slack:dms`, `slack:mentions` or texts
+  watch that runs out its `--ttl` tells its owners `state watched → expired`.
 - **Every Slack DM, or every mention:** `inkling watch slack:dms` or `slack:mentions`, read by
   Slack search like a channel. The news names who wrote, never what.
 - **Texts** (macOS): `inkling watch text:Pat` pushes `text:Pat Doe (+14155550100) | 1 message`

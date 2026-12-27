@@ -1480,7 +1480,10 @@ and pushed as `slack:#incidents | 3 messages from @john and @jane`.
   message; a standing channel watch usually wants `--ttl 7d` or `--ttl 30d`
   (any humantime duration is accepted). There is no "forever": an expiry is
   the only cleanup there is, and a watch nobody remembers would cost money
-  until someone noticed. Re-watching extends it.
+  until someone noticed. Re-watching extends it. Running out is news: a standing watch — a
+  channel, the inbox, someone's texts — that reaches its deadline tells its owners `state watched
+  → expired`, so a silence after it isn't read as nothing happening. Other watches end when what
+  they watch lands, and the hook starts so many of them that their expiry would be noise.
 - **It never pauses.** See [A watch nobody can hear is paused](#a-watch-nobody-can-hear-is-paused).
 
 **Cost.** One `claude -p` per read, `read_channel` only, `oldest` = the newest

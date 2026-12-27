@@ -1339,6 +1339,17 @@ fn wait_targets(
 ) -> Result<Vec<inkling::domain::model::Reference>, String> {
     use inkling::domain::model::Reference;
 
+    // Named, not parsed: `text:` and the inbox would otherwise read as a
+    // malformed Slack link.
+    if let Some(target) = targets.iter().find(|t| {
+        let t = t.trim().to_lowercase();
+        t.starts_with("text:") || t == "slack:dms" || t == "slack:mentions"
+    }) {
+        return Err(format!(
+            "{target}: wait takes pull requests and GitHub issues — use \
+             `inkling watch {target}` and `inkling events`"
+        ));
+    }
     let (channels, references) = classify(targets, hosts, known)?;
     if let Some(word) = channels.first() {
         if word.starts_with('#') || slack_claude::looks_like_channel_id(word) {
@@ -3367,7 +3378,10 @@ mod tests {
                 Ok(watched.to_string())
             );
         }
-        assert!(wait_targets(&["slack:dms".to_string()], &hosts(), &[]).is_err());
+        for target in ["slack:dms", "text:Pat"] {
+            let error = wait_targets(&[target.to_string()], &hosts(), &[]).unwrap_err();
+            assert!(error.contains("inkling watch"), "{error}");
+        }
     }
 
     #[test]

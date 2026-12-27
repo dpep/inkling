@@ -668,13 +668,8 @@ impl Watches {
     /// A channel or texts watch never pauses: it is a standing interest
     /// somebody asked for by name, not something a session happened to touch.
     pub fn paused(&self, watch: &Watch) -> bool {
-        !matches!(
-            watch.reference,
-            Reference::SlackChannel { .. }
-                | Reference::SlackInbox { .. }
-                | Reference::Texts { .. }
-                | Reference::AllTexts { .. }
-        ) && !watch.owners.is_empty()
+        !watch.reference.is_standing()
+            && !watch.owners.is_empty()
             && watch.owners.iter().all(|owner| self.departed(owner))
     }
 
@@ -1106,19 +1101,33 @@ impl Watches {
     /// Drop what has aged out: expired watches, events past retention, and
     /// the cursors of subscribers that stopped asking.
     pub fn collect_garbage(&mut self, now: DateTime<Utc>, retention: TimeDelta) -> Pruned {
-        let before = (
-            self.watches.len(),
-            self.events.len(),
-            self.subscribers.len(),
-        );
-        self.watches.retain(|_, watch| {
-            let live = watch.deadline > now;
-            if !live {
-                tracing::info!(reference = %watch.reference, "watch expired");
-            }
-            live
-        });
+        let before = (self.watches.len(), self.subscribers.len());
+        let logged = self.events.len();
         self.events.retain(|event| now - event.at < retention);
+        let aged = logged - self.events.len();
+        let expired: Vec<String> = self
+            .watches
+            .iter()
+            .filter(|(_, watch)| watch.deadline <= now)
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in expired {
+            let Some(watch) = self.watches.remove(&key) else {
+                continue;
+            };
+            tracing::info!(reference = %watch.reference, "watch expired");
+            // Only a watch that never finishes says so: anything else ends
+            // when it lands, and a watch the hook started isn't missed.
+            if !watch.reference.is_standing() || watch.owners.is_empty() {
+                continue;
+            }
+            self.last_seq += 1;
+            let ended = Transition::new(Axis::of(&watch.reference), "watched", "expired");
+            self.events.push(Event {
+                audience: watch.owners,
+                ..Event::new(self.last_seq, watch.deadline, watch.reference, ended)
+            });
+        }
         // A reply only counts for a watch it comes after, so one older than
         // every live watch in its channel can never be told again.
         let mut oldest: BTreeMap<&str, &str> = BTreeMap::new();
@@ -1148,8 +1157,8 @@ impl Watches {
         });
         Pruned {
             watches: before.0 - self.watches.len(),
-            events: before.1 - self.events.len(),
-            subscribers: before.2 - self.subscribers.len(),
+            events: aged,
+            subscribers: before.1 - self.subscribers.len(),
         }
     }
 }
@@ -1640,6 +1649,38 @@ mod tests {
 
         watches.collect_garbage(now(), RETENTION);
         assert!(watches.watches.is_empty());
+        assert!(
+            watches.events.is_empty(),
+            "a pull request ends when it lands"
+        );
+    }
+
+    #[test]
+    fn a_standing_watch_that_expires_says_so_to_whoever_owned_it() {
+        let mut watches = Watches::default();
+        let dms = Reference::SlackInbox { mentions: false };
+        let deadline = at("2026-09-20T11:59:00Z");
+        watches.watch(&dms, "s-1", deadline, now());
+
+        watches.collect_garbage(now(), RETENTION);
+        assert!(watches.watches.is_empty());
+        let [ended] = watches.events.as_slice() else {
+            panic!("one event: {:?}", watches.events);
+        };
+        assert_eq!(
+            (ended.from.as_str(), ended.to.as_str()),
+            ("watched", "expired")
+        );
+        assert_eq!(ended.audience, BTreeSet::from(["s-1".to_string()]));
+        assert_eq!(ended.at, deadline);
+        assert_eq!(
+            crate::push::message(ended),
+            "inkling: slack:dms | state watched → expired"
+        );
+        assert_eq!(
+            crate::push::more(ended).as_deref(),
+            Some("inkling watch 'slack:dms' --ttl 7d")
+        );
     }
 
     #[test]
