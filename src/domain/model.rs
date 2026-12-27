@@ -135,7 +135,11 @@ impl Reference {
         match self {
             Reference::SlackChannel { channel, .. } => format!("slack:{channel}"),
             Reference::Texts { handles, .. } => format!("text:{}", handles.join(",")),
-            other => other.to_string(),
+            Reference::GitHub { .. }
+            | Reference::JiraIssue { .. }
+            | Reference::SlackMessage { .. }
+            | Reference::SlackInbox { .. }
+            | Reference::AllTexts { .. } => self.to_string(),
         }
     }
 

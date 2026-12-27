@@ -2438,77 +2438,135 @@ mod tests {
         assert!(store.update(now(), |_| ()).is_err());
     }
 
+    /// Asserts `value` is written as `json` and read back whole.
+    fn pinned<T>(value: &T, json: &str)
+    where
+        T: serde::Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug,
+    {
+        assert_eq!(serde_json::to_string(value).unwrap(), json);
+        assert_eq!(&serde_json::from_str::<T>(json).unwrap(), value);
+    }
+
+    /// Each stored reference kind, populated, with how it is spelled and
+    /// keyed, and the next kind. No `_`: a new kind doesn't compile until it
+    /// has a pin here and a place in the chain.
+    fn reference_pin(kind: &Reference) -> (&'static str, &'static str, Option<Reference>) {
+        match kind {
+            Reference::GitHub { .. } => (
+                r#"{"GitHubPullRequest":{"host":"github.com","owner":"o","repo":"r","number":7}}"#,
+                "github.com/o/r#7",
+                Some(Reference::JiraIssue { key: "AI-1".into() }),
+            ),
+            Reference::JiraIssue { .. } => (
+                r#"{"JiraIssue":{"key":"AI-1"}}"#,
+                "AI-1",
+                Some(Reference::SlackMessage {
+                    channel: "C1".into(),
+                    ts: "1.2".into(),
+                    thread: Some("1.1".into()),
+                }),
+            ),
+            Reference::SlackMessage { .. } => (
+                r#"{"SlackMessage":{"channel":"C1","ts":"1.2","thread":"1.1"}}"#,
+                "slack:C1/1.2",
+                Some(Reference::SlackChannel {
+                    channel: "C1".into(),
+                    name: Some("eng".into()),
+                }),
+            ),
+            Reference::SlackChannel { .. } => (
+                r#"{"SlackChannel":{"channel":"C1","name":"eng"}}"#,
+                "slack:C1",
+                Some(Reference::Texts {
+                    handles: vec!["4155550100".into(), "pat@example.com".into()],
+                    name: Some("Pat Doe".into()),
+                    asked: Some("+14155550100".into()),
+                }),
+            ),
+            Reference::Texts { .. } => (
+                r#"{"Texts":{"handles":["4155550100","pat@example.com"],"name":"Pat Doe","asked":"+14155550100"}}"#,
+                "text:4155550100,pat@example.com",
+                Some(Reference::SlackInbox { mentions: true }),
+            ),
+            Reference::SlackInbox { .. } => (
+                r#"{"SlackInbox":{"mentions":true}}"#,
+                "slack:mentions",
+                Some(Reference::AllTexts { unknown: true }),
+            ),
+            Reference::AllTexts { .. } => {
+                (r#"{"AllTexts":{"unknown":true}}"#, "text:unknown", None)
+            }
+        }
+    }
+
+    /// `reference_pin`'s counterpart for standings: populated, because an
+    /// empty map reads back whatever its key type.
+    fn standing_pin(kind: &Standing) -> (&'static str, Option<Standing>) {
+        match kind {
+            Standing::GitHub { .. } => (
+                r#"{"kind":"pull_request","state":"open","checks":"pending","comments":{"count":2,"latest":"2026-09-20T12:00:00Z","at_latest":["c1"]}}"#,
+                Some(Standing::JiraIssue {
+                    status: "In Review".into(),
+                    category: Category::Indeterminate,
+                }),
+            ),
+            Standing::JiraIssue { .. } => (
+                r#"{"kind":"issue","status":"In Review","category":"indeterminate"}"#,
+                Some(Standing::Message {
+                    reactions: [("eyes".into(), 2)].into(),
+                    replies: [("1.3".into(), "U1".into())].into(),
+                }),
+            ),
+            Standing::Message { .. } => (
+                r#"{"kind":"message","reactions":{"eyes":2},"replies":{"1.3":"U1"}}"#,
+                Some(Standing::Channel {
+                    count: 3,
+                    newest: Some("1.4".into()),
+                    arrived: [("1.4".into(), "U1".into())].into(),
+                    more: true,
+                }),
+            ),
+            Standing::Channel { .. } => (
+                r#"{"kind":"channel","count":3,"newest":"1.4","arrived":{"1.4":"U1"},"more":true}"#,
+                Some(Standing::Texts {
+                    count: 2,
+                    newest: Some(42),
+                    arrived: [41, 42].into(),
+                    from: vec![(41, "Pat Doe".into()), (42, "+14155550100".into())],
+                }),
+            ),
+            Standing::Texts { .. } => (
+                r#"{"kind":"texts","count":2,"newest":42,"arrived":[41,42],"from":[[41,"Pat Doe"],[42,"+14155550100"]]}"#,
+                None,
+            ),
+        }
+    }
+
     #[test]
     fn stored_kinds_keep_their_names() {
         // Every store already on disk spells them this way.
-        fn pinned<T>(value: T, json: &str)
-        where
-            T: serde::Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug,
-        {
-            assert_eq!(serde_json::to_string(&value).unwrap(), json);
-            assert_eq!(serde_json::from_str::<T>(json).unwrap(), value);
+        let mut next = Some(Reference::github("github.com", "o", "r", 7));
+        while let Some(reference) = next.take() {
+            let (json, key, after) = reference_pin(&reference);
+            pinned(&reference, json);
+            assert_eq!(reference.key(), key);
+            next = after;
         }
 
-        pinned(
-            Reference::GitHub {
-                host: "github.com".into(),
-                owner: "o".into(),
-                repo: "r".into(),
-                number: 7,
-            },
-            r#"{"GitHubPullRequest":{"host":"github.com","owner":"o","repo":"r","number":7}}"#,
-        );
-        pinned(
-            Reference::JiraIssue { key: "AI-1".into() },
-            r#"{"JiraIssue":{"key":"AI-1"}}"#,
-        );
-        pinned(
-            Reference::SlackMessage {
-                channel: "C1".into(),
-                ts: "1.2".into(),
-                thread: None,
-            },
-            r#"{"SlackMessage":{"channel":"C1","ts":"1.2","thread":null}}"#,
-        );
-        pinned(
-            Reference::SlackChannel {
-                channel: "C1".into(),
-                name: None,
-            },
-            r#"{"SlackChannel":{"channel":"C1","name":null}}"#,
-        );
-
-        pinned(
-            Standing::GitHub {
-                state: State::Open,
-                checks: Some(CheckState::Pending),
-                comments: None,
-            },
-            r#"{"kind":"pull_request","state":"open","checks":"pending"}"#,
-        );
-        pinned(
-            Standing::JiraIssue {
-                status: "In Review".into(),
-                category: Category::Indeterminate,
-            },
-            r#"{"kind":"issue","status":"In Review","category":"indeterminate"}"#,
-        );
-        pinned(
-            Standing::Message {
-                reactions: Default::default(),
-                replies: Default::default(),
-            },
-            r#"{"kind":"message","reactions":{},"replies":{}}"#,
-        );
-        pinned(
-            Standing::Channel {
-                count: 0,
-                newest: None,
-                arrived: Default::default(),
-                more: false,
-            },
-            r#"{"kind":"channel","count":0,"newest":null,"arrived":{},"more":false}"#,
-        );
+        let mut next = Some(Standing::GitHub {
+            state: State::Open,
+            checks: Some(CheckState::Pending),
+            comments: Some(crate::domain::watch::Comments {
+                count: 2,
+                latest: Some(now()),
+                at_latest: ["c1".into()].into(),
+            }),
+        });
+        while let Some(standing) = next.take() {
+            let (json, after) = standing_pin(&standing);
+            pinned(&standing, json);
+            next = after;
+        }
     }
 
     /// A tripwire rather than a test: it stops compiling when a stored type
@@ -2516,7 +2574,10 @@ mod tests {
     /// pattern. (`SessionAddress` keeps its fields private; it changes rarely.)
     #[allow(dead_code)]
     fn stored_shape(file: Watches, standing: Standing, axis: Axis, reference: Reference) {
-        const _: () = assert!(VERSION == 8, "update the patterns below for this version");
+        const _: () = assert!(
+            VERSION == 8,
+            "update the patterns below and `stored_kinds_keep_their_names` for this version"
+        );
         let Watches {
             version: _,
             watches,
