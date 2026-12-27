@@ -1,7 +1,7 @@
 //! Configuration: where credentials come from, how Slack is reached, and how
 //! the resident server paces itself. Every field has a default.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -24,7 +24,7 @@ pub enum ConfigError {
     Invalid(String),
 }
 
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     #[serde(default)]
@@ -39,28 +39,38 @@ pub struct Config {
 
 /// Where this Mac keeps texts and contacts. Defaults to where the Messages
 /// and Contacts apps keep them.
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct Texts {
     /// The Messages database.
-    #[serde(default)]
+    #[serde(default, serialize_with = "messages")]
     pub messages: Option<PathBuf>,
     /// The Contacts directory, which holds a database for each account.
-    #[serde(default)]
+    #[serde(default, serialize_with = "contacts")]
     pub contacts: Option<PathBuf>,
 }
 
+const MESSAGES: &str = "Library/Messages/chat.db";
+const CONTACTS: &str = "Library/Application Support/AddressBook";
+
 impl Texts {
     pub fn messages(&self) -> PathBuf {
-        home_path(self.messages.as_deref(), "Library/Messages/chat.db")
+        home_path(self.messages.as_deref(), MESSAGES)
     }
 
     pub fn contacts(&self) -> PathBuf {
-        home_path(
-            self.contacts.as_deref(),
-            "Library/Application Support/AddressBook",
-        )
+        home_path(self.contacts.as_deref(), CONTACTS)
     }
+}
+
+// Serialized as the path in use, so the settings list shows where texts are
+// read from rather than a blank.
+fn messages<S: serde::Serializer>(given: &Option<PathBuf>, s: S) -> Result<S::Ok, S::Error> {
+    home_path(given.as_deref(), MESSAGES).serialize(s)
+}
+
+fn contacts<S: serde::Serializer>(given: &Option<PathBuf>, s: S) -> Result<S::Ok, S::Error> {
+    home_path(given.as_deref(), CONTACTS).serialize(s)
 }
 
 /// `given`, with a leading `~/` meaning home, or `default` under home.
@@ -104,7 +114,7 @@ fn strip(table: &mut toml::de::DeTable<'_>, key: &str) {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct Slack {
     /// Slack user ID, e.g. `U012ABC345`: a channel message counts as a reply
@@ -133,7 +143,7 @@ pub struct Slack {
 /// Only works for a server expressible as a static block. An account-linked
 /// OAuth connector isn't declarable, and `--strict-mcp-config` would drop it
 /// along with everything else.
-#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct SlackMcp {
     /// Name the server is given in the generated config, and therefore the
@@ -151,7 +161,7 @@ pub struct SlackMcp {
 /// Tool names by role. Defaults are the names the current server uses, so a
 /// backend that matches needs none of this. `react` and `send_message` are
 /// never called: they name the session's own calls, for the post-tool hook.
-#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct SlackMcpTools {
     #[serde(default = "d_read_channel")]
@@ -170,7 +180,7 @@ pub struct SlackMcpTools {
     pub send_message: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct GitHub {
     #[serde(default = "d_hosts")]
@@ -195,22 +205,34 @@ pub struct GitHub {
 ///
 /// Nobody starts it — `inkling subscribe` and `inkling watch` do, when there
 /// is something to serve — so these are the only knobs it has.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Serve {
     /// How often it polls and delivers. Short, because CI moving is the news
     /// it exists to carry and a minute of it is a minute of a session
     /// waiting.
-    #[serde(deserialize_with = "duration", default = "d_serve_interval")]
+    #[serde(
+        deserialize_with = "duration",
+        serialize_with = "show_duration",
+        default = "d_serve_interval"
+    )]
     pub interval: Duration,
     /// How long with nothing to do before standing down. Generous on
     /// purpose: a session that detaches and reattaches shouldn't cost a
     /// respawn.
-    #[serde(deserialize_with = "duration", default = "d_serve_idle_after")]
+    #[serde(
+        deserialize_with = "duration",
+        serialize_with = "show_duration",
+        default = "d_serve_idle_after"
+    )]
     pub idle_after: Duration,
     /// How long one process runs before a fresh one takes over. A new build
     /// is picked up sooner, when it is installed.
-    #[serde(deserialize_with = "duration", default = "d_serve_max_lifetime")]
+    #[serde(
+        deserialize_with = "duration",
+        serialize_with = "show_duration",
+        default = "d_serve_max_lifetime"
+    )]
     pub max_lifetime: Duration,
 }
 
@@ -369,6 +391,91 @@ fn expand_env(raw: &str) -> Result<String, ConfigError> {
     Ok(out)
 }
 
+/// A duration as a person would write it in the config: `15s`, `5m`, `24h`.
+fn show_duration<S: serde::Serializer>(duration: &Duration, s: S) -> Result<S::Ok, S::Error> {
+    let secs = duration.as_secs();
+    let shown = match secs {
+        _ if duration.subsec_nanos() != 0 || secs == 0 => {
+            humantime::format_duration(*duration).to_string()
+        }
+        _ if secs.is_multiple_of(3600) => format!("{}h", secs / 3600),
+        _ if secs.is_multiple_of(60) => format!("{}m", secs / 60),
+        _ => format!("{secs}s"),
+    };
+    s.serialize_str(&shown)
+}
+
+/// One setting as `inkling config` lists it. `None` is a key with no value:
+/// unset, or absent from the defaults.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Setting {
+    pub key: String,
+    pub value: Option<String>,
+    pub default: Option<String>,
+}
+
+impl Config {
+    /// Every setting, by dotted key, with its value here and its default.
+    ///
+    /// Read off the types by serializing them, so a new field is listed
+    /// without anyone remembering to.
+    pub fn settings(&self) -> Vec<Setting> {
+        let values = leaves(self);
+        let defaults = leaves(&Self::with_defaults());
+        let mut keys: Vec<&String> = values.keys().collect();
+        // A section the defaults leave unset, e.g. `slack.mcp`, is listed
+        // once: by its fields when it is set here, as itself when it isn't.
+        keys.extend(defaults.keys().filter(|key| {
+            let section = format!("{key}.");
+            !values.keys().any(|k| k.starts_with(&section))
+        }));
+        keys.sort();
+        keys.dedup();
+        keys.into_iter()
+            .map(|key| Setting {
+                key: key.clone(),
+                value: values.get(key).cloned().flatten(),
+                default: defaults.get(key).cloned().flatten(),
+            })
+            .collect()
+    }
+}
+
+/// Every leaf of `config` by dotted key, each as `config set` takes it back:
+/// a list bracketed, so one item still reads as a list.
+fn leaves(config: &Config) -> BTreeMap<String, Option<String>> {
+    fn walk(prefix: &str, value: serde_json::Value, out: &mut BTreeMap<String, Option<String>>) {
+        let shown = match value {
+            serde_json::Value::Object(map) if !map.is_empty() => {
+                for (key, value) in map {
+                    let key = match prefix {
+                        "" => key,
+                        _ => format!("{prefix}.{key}"),
+                    };
+                    walk(&key, value, out);
+                }
+                return;
+            }
+            serde_json::Value::Null => None,
+            serde_json::Value::String(s) => Some(s),
+            serde_json::Value::Array(items) => Some(format!(
+                "[{}]",
+                items
+                    .iter()
+                    .map(|item| item.as_str().map_or_else(|| item.to_string(), String::from))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )),
+            other => Some(other.to_string()),
+        };
+        out.insert(prefix.to_string(), shown);
+    }
+    let mut out = BTreeMap::new();
+    let value = serde_json::to_value(config).expect("a config always serializes");
+    walk("", value, &mut out);
+    out
+}
+
 /// The longest duration anything accepts. Adding more than a date can hold to
 /// one panics, and nobody waits a century.
 const LONGEST: Duration = Duration::from_secs(31_557_600 * 100);
@@ -445,6 +552,51 @@ impl Default for GitHub {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn every_setting_is_listed_and_sets_back_to_itself() {
+        let defaults = super::Config::with_defaults().settings();
+        let keys: Vec<&str> = defaults.iter().map(|s| s.key.as_str()).collect();
+        for key in [
+            "github.hosts",
+            "github.token_env",
+            "serve.idle_after",
+            "slack.mcp",
+            "texts.messages",
+        ] {
+            assert!(keys.contains(&key), "{key} missing from {keys:?}");
+        }
+        for setting in &defaults {
+            assert_eq!(setting.value, setting.default, "{}", setting.key);
+            let Some(value) = &setting.value else {
+                continue;
+            };
+            let mut document = toml_edit::DocumentMut::new();
+            crate::config_edit::set(&mut document, &setting.key, value).unwrap();
+            let set = super::Config::parse(&document.to_string(), "<test>")
+                .unwrap_or_else(|e| panic!("{} = {value}: {e}", setting.key));
+            assert_eq!(set.settings(), defaults, "{} = {value}", setting.key);
+        }
+    }
+
+    #[test]
+    fn a_set_section_is_listed_by_its_fields() {
+        let config = super::Config::parse(
+            "[slack.mcp]\nserver = \"s\"\nurl = \"https://x\"\n[serve]\ninterval = \"90s\"",
+            "<test>",
+        )
+        .unwrap();
+        let settings = config.settings();
+        let find = |key: &str| settings.iter().find(|s| s.key == key).cloned();
+        assert_eq!(find("slack.mcp"), None);
+        let server = find("slack.mcp.server").unwrap();
+        assert_eq!((server.value.as_deref(), server.default), (Some("s"), None));
+        let interval = find("serve.interval").unwrap();
+        assert_eq!(
+            (interval.value.as_deref(), interval.default.as_deref()),
+            (Some("90s"), Some("15s"))
+        );
+    }
+
     use super::*;
 
     const EXAMPLE: &str = r##"
