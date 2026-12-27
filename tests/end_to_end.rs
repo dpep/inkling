@@ -159,12 +159,12 @@ fn a_text_from_someone_watched_by_name_is_news_but_never_its_words() {
     world.handles(&[(1, "+14155550100"), (2, "+14155550122")]);
     world.text(Some(1));
     let watched = world.inkling(&["watch", "text:pat"], "");
-    assert!(watched.contains("text:Pat Doe"), "{watched}");
+    assert!(watched.contains("text:Pat Doe (+14155550100)"), "{watched}");
 
     world.text(Some(2));
     world.text(None);
     world.text(Some(1));
-    world.told("text:Pat Doe | 1 message");
+    world.told("text:Pat Doe (+14155550100) | 1 message");
     let words = inkling::adapters::texts_db::fixture::WORDS;
     assert!(!world.pushed().contains(words), "{}", world.pushed());
 

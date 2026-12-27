@@ -280,10 +280,11 @@ sat still for a day.
 On a Mac, texts from one person, iMessage and SMS, in any conversation: `text:Pat` (a contact, by
 any part of their name), `text:+14155550100` or `text:pat@example.com`. A name takes every
 number and address the contact has; a name that matches more than one contact is refused with
-the matches, so give more of it. The watch is shown as it was asked for: `text:Pat Doe` for a
-name, `text:4155550100` for a number. `unwatch` takes either back.
+the matches, so give more of it. The watch is shown as it was asked for, with what Contacts adds:
+`text:Pat Doe (+14155550100)` for a name, `text:+14155550100 (Pat Doe)` for a number, named when
+one contact has it. `unwatch` takes either back, or just `text:Pat Doe`.
 
-The news is how many, never what they said: `text:Pat Doe | 2 messages`. Read them however the
+The news is how many, never what they said: `text:Pat Doe (+14155550100) | 2 messages`. Read them however the
 session reads texts. Tapbacks and your own messages don't count. Texts are read from the Messages
 app's database every minute, which costs nothing, so a text is news within about a minute however
 long they've been quiet. Like a channel, a texts watch never finishes: give it a longer `--ttl`.

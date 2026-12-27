@@ -2624,6 +2624,7 @@ mod tests {
             | Reference::Texts {
                 handles: _,
                 name: _,
+                asked: _,
             } => {}
         }
     }

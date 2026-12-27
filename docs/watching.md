@@ -1518,17 +1518,20 @@ answered the same way: no filter, every message from them is news, and only when
 - **Resolved once, at `watch`.** A name goes through the Contacts databases (every account under
   `AddressBook/Sources`, merged by name): a whole-name match wins, then a unique part-name match;
   several matches are refused with their names. The handles are stored, so a read never touches
-  Contacts, and a contact edited later doesn't move the watch. The printed form (`text:Pat Doe`)
-  resolves through the watch list for `unwatch`, so a contact renamed since can still be stopped.
-  A number or address is watched, and its news shown, as given: the line names whoever the watch
-  was asked for, a person by name and a number by number.
+  Contacts, and a contact edited later doesn't move the watch. The printed form, or just its
+  name, resolves through the watch list for `unwatch`, so a contact renamed since can still be
+  stopped.
+- **Shown as asked, with what Contacts adds.** A name is shown with every handle it covers,
+  `text:Pat Doe (+14155550100, pat@example.com)`; a number or address as it was typed, with the
+  name when exactly one contact has it, `text:+14155550100 (Pat Doe)`. The line reads back what was
+  asked, and a handle is printed as Messages writes it, so the session can look the texts up by it.
 - **Read by row, not by time.** The standing is the count, the newest `message.ROWID` on the Mac,
   and what the last read found after it. A text synced late — the Mac asleep — keeps its sent
   time but takes the next row, so a cursor by time would skip it. The baseline is the newest row
   from anyone, so a person who has never texted still has a place to start from.
 - **What they wrote, only.** `is_from_me = 0`, no tapbacks (`associated_message_type`), no group
   events (`item_type`): a reaction or a rename isn't someone texting you.
-- **Never what it says.** The line is `text:Pat Doe | 2 messages`: the sender is the reference,
+- **Never what it says.** The line is `text:Pat Doe (+14155550100) | 2 messages`: the sender is the reference,
   and the body stays in the database. A text is the least trustworthy input inkling has — anyone
   with the number can write anything — and the session can read it in one call when it wants to.
 - **Read every minute, whatever the quiet.** Every other watch slows to hourly once it has sat

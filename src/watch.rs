@@ -1013,6 +1013,7 @@ mod tests {
         let pat = Reference::Texts {
             handles: vec!["4155550100".into()],
             name: Some("Pat Doe".into()),
+            asked: None,
         };
         h.texts.text("4155550199");
         h.watch(&pat);

@@ -1940,10 +1940,17 @@ fn watch_target(
 
     let target = target.trim();
     if target.starts_with("text:") {
-        // The form inkling prints texts in, taken back as it is: the person's
-        // contact may have changed since.
-        let printed = known.iter().find(|r| {
-            matches!(r, Reference::Texts { .. }) && r.to_string().eq_ignore_ascii_case(target)
+        // The form inkling prints texts in, or just the name in it, taken back
+        // as it is: the person's contact may have changed since.
+        let printed = known.iter().find(|r| match r {
+            Reference::Texts { name, asked, .. } => {
+                r.to_string().eq_ignore_ascii_case(target)
+                    || (asked.is_none()
+                        && name.as_ref().is_some_and(|name| {
+                            format!("text:{name}").eq_ignore_ascii_case(target)
+                        }))
+            }
+            _ => false,
         });
         return printed.cloned().map_or_else(|| named(target), Ok);
     }
@@ -1999,13 +2006,12 @@ fn named<R: slack_claude::Runner>(
 /// without them.
 fn texts_from(who: &str, config: &Config) -> Result<inkling::domain::model::Reference, String> {
     use inkling::domain::texts::{handle_key, texts_from};
-    // A number or address is the watch as asked; only a name needs Contacts.
-    if handle_key(who).is_some() {
-        return texts_from(who, &[]);
+    match inkling::adapters::texts_db::people(&config.texts.contacts()) {
+        Ok(people) => texts_from(who, &people),
+        // A number or address needs Contacts only for its name.
+        Err(_) if handle_key(who).is_some() => texts_from(who, &[]),
+        Err(error) => Err(format!("text:{who}: can't read Contacts: {error}")),
     }
-    let people = inkling::adapters::texts_db::people(&config.texts.contacts())
-        .map_err(|error| format!("text:{who}: can't read Contacts: {error}"))?;
-    texts_from(who, &people)
 }
 
 /// A Slack channel by `#name` or by id, named when that is known.
