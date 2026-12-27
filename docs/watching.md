@@ -1521,10 +1521,11 @@ answered the same way: no filter, every message from them is news, and only when
   Contacts, and a contact edited later doesn't move the watch. The printed form, or just its
   name, resolves through the watch list for `unwatch`, so a contact renamed since can still be
   stopped.
-- **Shown as asked, with what Contacts adds.** A name is shown with every handle it covers,
-  `text:Pat Doe (+14155550100, pat@example.com)`; a number or address as it was typed, with the
-  name when exactly one contact has it, `text:+14155550100 (Pat Doe)`. The line reads back what was
-  asked, and a handle is printed as Messages writes it, so the session can look the texts up by it.
+- **Shown as asked, with what Contacts adds.** A name is shown with its phone numbers,
+  `text:Pat Doe (+14155550100)`; its email addresses are watched but not shown, since a number is
+  what someone texts from. A number or address is shown as it was typed, with the name when
+  exactly one contact has it, `text:+14155550100 (Pat Doe)`. The line reads back what was asked,
+  and a number is printed as Messages writes it, so the session can look the texts up by it.
 - **Read by row, not by time.** The standing is the count, the newest `message.ROWID` on the Mac,
   and what the last read found after it. A text synced late — the Mac asleep — keeps its sent
   time but takes the next row, so a cursor by time would skip it. The baseline is the newest row
