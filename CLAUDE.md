@@ -49,6 +49,8 @@ surprises count too. Don't fix silently.
 - For live CI experiments, make a private scratch repo rather than pushing red
   CI anywhere real, and delete it when done. Record what it measured as a test
   fixture.
+- Matches on `Reference` and `Standing` name every kind, no `_`: a new kind
+  must not compile until each site has decided what it means there.
 - Design reasoning lives in `docs/` (`waiting.md`, `watching.md`, `deferred.md`).
   Read the relevant one before changing its subject; record departures there.
 - Inkling observes; it does not act. No `--then`, no rules, no callbacks

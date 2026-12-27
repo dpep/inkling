@@ -99,13 +99,15 @@ impl Reference {
     /// A stream asked for by name — a channel, the inbox, someone's texts —
     /// which never finishes: it ends only at its deadline, and never pauses.
     pub fn is_standing(&self) -> bool {
-        matches!(
-            self,
+        match self {
             Reference::SlackChannel { .. }
-                | Reference::SlackInbox { .. }
-                | Reference::Texts { .. }
-                | Reference::AllTexts { .. }
-        )
+            | Reference::SlackInbox { .. }
+            | Reference::Texts { .. }
+            | Reference::AllTexts { .. } => true,
+            Reference::GitHub { .. }
+            | Reference::JiraIssue { .. }
+            | Reference::SlackMessage { .. } => false,
+        }
     }
 
     pub fn source(&self) -> Source {
