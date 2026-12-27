@@ -33,7 +33,7 @@ use std::path::{Path, PathBuf};
 /// an older build refuses a newer file rather than parse what it can and save
 /// back less (docs/watching.md, "An older build meets a newer store").
 /// `tests::stored_shape` stops compiling when the shape moves.
-pub const VERSION: u32 = 7;
+pub const VERSION: u32 = 8;
 
 /// The reader a person at a terminal is. Every watch has an owner and every
 /// read names one, so there is one rule rather than an owned path and an
@@ -94,6 +94,10 @@ pub const GONE_AFTER: u32 = 3;
 /// so how late a source's recovery can be noticed.
 pub const SLACK_RETRY_CAP: TimeDelta = TimeDelta::hours(1);
 pub const JIRA_RETRY_CAP: TimeDelta = TimeDelta::minutes(10);
+/// A failed texts read is a database this process may not open, which only
+/// a person granting access fixes.
+pub const TEXTS_READ_FLOOR: TimeDelta = TimeDelta::seconds(30);
+pub const TEXTS_RETRY_CAP: TimeDelta = TimeDelta::minutes(10);
 
 /// The least time between attempts to read this kind of reference, when the
 /// last `failures` of them failed: the source's floor, doubled for each
@@ -103,6 +107,7 @@ fn attempt_floor(reference: &Reference, failures: u32) -> TimeDelta {
         Source::GitHub => (TimeDelta::zero(), TimeDelta::zero()),
         Source::Jira => (JIRA_READ_FLOOR, JIRA_RETRY_CAP),
         Source::Slack => (SLACK_READ_FLOOR, SLACK_RETRY_CAP),
+        Source::Texts => (TEXTS_READ_FLOOR, TEXTS_RETRY_CAP),
     };
     // Past any cap long before the shift could overflow.
     let doublings = failures.saturating_sub(1).min(10);
@@ -219,6 +224,11 @@ impl Watch {
     pub fn next_read(&self, floor: TimeDelta) -> DateTime<Utc> {
         let scheduled = match &self.seen {
             None => self.since,
+            // A local read costs nothing, and someone texting is news now
+            // however long they have been quiet.
+            Some(seen) if self.reference.source() == Source::Texts => {
+                seen.at + FASTEST_READ.max(floor)
+            }
             Some(seen) => seen.at + read_every(seen.at - self.quiet_since()).max(floor),
         };
         match self.tried_at {
@@ -655,11 +665,13 @@ impl Watches {
     /// and the session's return (`attach`) makes it due again — so a resumed
     /// session hears the net change, as it does for its cursor.
     ///
-    /// A channel watch never pauses: it is a standing interest somebody asked
-    /// for by name, not something a session happened to touch.
+    /// A channel or texts watch never pauses: it is a standing interest
+    /// somebody asked for by name, not something a session happened to touch.
     pub fn paused(&self, watch: &Watch) -> bool {
-        !matches!(watch.reference, Reference::SlackChannel { .. })
-            && !watch.owners.is_empty()
+        !matches!(
+            watch.reference,
+            Reference::SlackChannel { .. } | Reference::Texts { .. }
+        ) && !watch.owners.is_empty()
             && watch.owners.iter().all(|owner| self.departed(owner))
     }
 
@@ -2460,7 +2472,7 @@ mod tests {
     /// pattern. (`SessionAddress` keeps its fields private; it changes rarely.)
     #[allow(dead_code)]
     fn stored_shape(file: Watches, standing: Standing, axis: Axis, reference: Reference) {
-        const _: () = assert!(VERSION == 7, "update the patterns below for this version");
+        const _: () = assert!(VERSION == 8, "update the patterns below for this version");
         let Watches {
             version: _,
             watches,
@@ -2577,6 +2589,11 @@ mod tests {
                 arrived: _,
                 more: _,
             } => {}
+            Standing::Texts {
+                count: _,
+                newest: _,
+                arrived: _,
+            } => {}
         }
         match axis {
             Axis::State
@@ -2602,6 +2619,10 @@ mod tests {
             }
             | Reference::SlackChannel {
                 channel: _,
+                name: _,
+            }
+            | Reference::Texts {
+                handles: _,
                 name: _,
             } => {}
         }

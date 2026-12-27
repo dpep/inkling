@@ -151,3 +151,23 @@ fn a_newly_installed_build_takes_over_and_still_delivers() {
     world.issue("AI-1", "In Progress");
     world.told("→ In Progress");
 }
+
+#[test]
+fn a_text_from_someone_watched_by_name_is_news_but_never_its_words() {
+    let world = World::new("texts");
+    world.contacts(&[("Pat", "Doe", &["(415) 555-0100"])]);
+    world.handles(&[(1, "+14155550100"), (2, "+14155550122")]);
+    world.text(Some(1));
+    let watched = world.inkling(&["watch", "text:pat"], "");
+    assert!(watched.contains("text:Pat Doe"), "{watched}");
+
+    world.text(Some(2));
+    world.text(None);
+    world.text(Some(1));
+    world.told("text:Pat Doe | 1 message");
+    let words = inkling::adapters::texts_db::fixture::WORDS;
+    assert!(!world.pushed().contains(words), "{}", world.pushed());
+
+    let unwatched = world.inkling(&["unwatch", "text:Pat Doe"], "");
+    assert!(unwatched.contains("text:Pat Doe"), "{unwatched}");
+}

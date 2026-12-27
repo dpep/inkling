@@ -750,6 +750,7 @@ pub const SOURCES: &[&str] = &[
     Source::GitHub.as_str(),
     Source::Jira.as_str(),
     Source::Slack.as_str(),
+    Source::Texts.as_str(),
 ];
 
 /// Where to open it, when that can be said without asking anyone. Jira and
@@ -764,7 +765,8 @@ fn url(reference: &Reference) -> Option<String> {
         } => Some(format!("https://{host}/{owner}/{repo}/pull/{number}")),
         Reference::JiraIssue { .. }
         | Reference::SlackMessage { .. }
-        | Reference::SlackChannel { .. } => None,
+        | Reference::SlackChannel { .. }
+        | Reference::Texts { .. } => None,
     }
 }
 
@@ -780,7 +782,9 @@ fn state(standing: &Standing) -> String {
             1 => "1 reply".into(),
             n => format!("{n} replies"),
         },
-        Standing::Channel { count, .. } => format!("{count} new since watched"),
+        Standing::Channel { count, .. } | Standing::Texts { count, .. } => {
+            format!("{count} new since watched")
+        }
     }
 }
 

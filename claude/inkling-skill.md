@@ -1,13 +1,13 @@
 ---
 name: inkling
-description: Find out when a pull request, GitHub issue, Jira issue, Slack message or Slack channel changes, without polling. Use after opening or pushing to a PR, when blocked on CI / review / merge, when waiting on an issue to move or close or a reply in Slack, or when a message starting "inkling:" arrives in the session. Replaces `gh pr checks` / `gh pr view` polling loops and `sleep`-and-retry. Also use to answer questions about past work — "what was that PR we worked on the other day?", "what was I doing yesterday?", "wasn't Sarah talking about web services?" — with `inkling recall`. Covers `inkling watch`, `inkling events`, `inkling wait`, `inkling recall`, and what to do when news arrives.
+description: Find out when a pull request, GitHub issue, Jira issue, Slack message or Slack channel changes, or when someone texts you, without polling. Use after opening or pushing to a PR, when blocked on CI / review / merge, when waiting on an issue to move or close, a reply in Slack, or a text from someone, or when a message starting "inkling:" arrives in the session. Replaces `gh pr checks` / `gh pr view` polling loops and `sleep`-and-retry. Also use to answer questions about past work — "what was that PR we worked on the other day?", "what was I doing yesterday?", "wasn't Sarah talking about web services?" — with `inkling recall`. Covers `inkling watch`, `inkling events`, `inkling wait`, `inkling recall`, and what to do when news arrives.
 ---
 
 # inkling
 
-`inkling` watches GitHub pull requests and issues, Jira issues, Slack messages
-and Slack channels, and tells you when they move: CI went red, a PR was approved or
-merged, an issue changed status, someone replied or reacted. It only observes;
+`inkling` watches GitHub pull requests and issues, Jira issues, Slack messages,
+Slack channels and texts from a person, and tells you when they move: CI went red, a PR was approved or
+merged, an issue changed status, someone replied, reacted or texted. It only observes;
 what to do about the news is your call.
 
 **Never poll.** No `gh pr checks` in a loop, no `sleep 60 && gh pr view`. Pick
@@ -35,6 +35,7 @@ inkling watch github.com/owner/repo#12   # a PR or issue, or its URL
 inkling watch PROJ-123                   # Jira: a key or a browse URL
 inkling watch https://acme.slack.com/archives/C0123ABCD/p1786596050245879   # a Slack message
 inkling watch '#incidents' --ttl 7d      # a whole Slack channel (quote the #)
+inkling watch text:Pat --ttl 7d          # texts from a contact, or text:+14155550100
 inkling watch                            # list what's watched
 inkling unwatch <ref>
 ```
@@ -59,7 +60,7 @@ wrapper like `timeout` or `env`; one quoted as another program's argument
 doesn't. A link in a `--body`, `--title` or `--subject` starts no watch.
 
 Watch by hand only when your work depends on something you haven't touched.
-A Slack channel is never watched for you.
+A Slack channel or a person's texts is never watched for you.
 
 ## When news arrives
 
@@ -98,6 +99,7 @@ Look the command up here instead of working out what happened:
 | `slack:C/TS \| N reactions …` | `slack_read_thread channel_id=C message_ts=TS` (or the `(thread ROOT)` ts) |
 | `slack:C/TS \| N replies …` | `slack_read_thread` as above (plus `oldest=TS` on a `(thread ROOT)` line), and `slack_read_channel channel_id=C oldest=TS`: a reply is in the thread or later in the conversation |
 | `slack:C \| N messages … (after A)` | `slack_read_channel channel_id=C oldest=A`; a `slack:#name` line gives the id first: `(C…, after A)` |
+| `text:Name \| N messages` | whatever this session reads texts with: their latest N, in any conversation with them |
 
 A job's log is ready as soon as that job ends. Don't swap in `gh run view
 --log-failed`: it refuses until every job in the run has finished.

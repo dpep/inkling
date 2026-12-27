@@ -55,6 +55,14 @@ pub enum Reference {
         channel: String,
         name: Option<String>,
     },
+    /// Texts from one person, in any conversation: iMessage and SMS, as the
+    /// Messages app on this Mac has them. `handles` are their phone numbers'
+    /// last ten digits and lowercased email addresses, sorted; `name` is
+    /// display only, from Contacts.
+    Texts {
+        handles: Vec<String>,
+        name: Option<String>,
+    },
 }
 
 /// The upstream a reference is read from.
@@ -63,6 +71,7 @@ pub enum Source {
     GitHub,
     Jira,
     Slack,
+    Texts,
 }
 
 impl Source {
@@ -71,6 +80,7 @@ impl Source {
             Source::GitHub => "github",
             Source::Jira => "jira",
             Source::Slack => "slack",
+            Source::Texts => "texts",
         }
     }
 }
@@ -81,6 +91,7 @@ impl Reference {
             Reference::GitHub { .. } => Source::GitHub,
             Reference::JiraIssue { .. } => Source::Jira,
             Reference::SlackMessage { .. } | Reference::SlackChannel { .. } => Source::Slack,
+            Reference::Texts { .. } => Source::Texts,
         }
     }
 
@@ -100,6 +111,7 @@ impl Reference {
     pub fn key(&self) -> String {
         match self {
             Reference::SlackChannel { channel, .. } => format!("slack:{channel}"),
+            Reference::Texts { handles, .. } => format!("text:{}", handles.join(",")),
             other => other.to_string(),
         }
     }
@@ -119,6 +131,15 @@ impl Reference {
             (
                 Reference::SlackChannel { name, .. },
                 Reference::SlackChannel {
+                    name: Some(known), ..
+                },
+            ) => {
+                *name = Some(known.clone());
+                false
+            }
+            (
+                Reference::Texts { name, .. },
+                Reference::Texts {
                     name: Some(known), ..
                 },
             ) => {
@@ -160,6 +181,10 @@ impl fmt::Display for Reference {
                 name: Some(name), ..
             } => write!(f, "slack:#{name}"),
             Reference::SlackChannel { channel, .. } => write!(f, "slack:{channel}"),
+            Reference::Texts {
+                name: Some(name), ..
+            } => write!(f, "text:{name}"),
+            Reference::Texts { handles, .. } => write!(f, "text:{}", handles.join(",")),
         }
     }
 }
@@ -295,5 +320,16 @@ mod tests {
         };
         assert_eq!(channel(Some("general")).to_string(), "slack:#general");
         assert_eq!(channel(None).to_string(), "slack:C0E00000A");
+    }
+
+    #[test]
+    fn texts_are_one_watch_by_handles_and_shown_by_name() {
+        let texts = |name: Option<&str>| Reference::Texts {
+            handles: vec!["4155550100".into(), "pat@example.com".into()],
+            name: name.map(Into::into),
+        };
+        assert_eq!(texts(Some("Pat Doe")).to_string(), "text:Pat Doe");
+        assert_eq!(texts(None).to_string(), "text:4155550100,pat@example.com");
+        assert!(texts(Some("Pat Doe")).same(&texts(None)));
     }
 }

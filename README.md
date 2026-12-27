@@ -154,6 +154,7 @@ GitHub's 5,000 an hour per poll. Nothing to start or manage.
 inkling watch you/repo#42 AI-123    # a pull request or GitHub issue, and a Jira issue
 inkling watch https://acme.slack.com/archives/C0123ABCD/p1786596050245879
 inkling watch '#incidents' --ttl 7d  # a whole Slack channel
+inkling watch text:Pat --ttl 7d     # texts from a contact (macOS)
 inkling watch you/repo#44 --ttl 2h  # default is 72h; watching again can only extend it
 inkling watch                       # what's watched, and how long each has left before its TTL
 inkling unwatch 42                  # short forms work once it is watched; or --all
@@ -273,6 +274,23 @@ A channel never finishes, so a standing watch wants a longer `--ttl` than the 72
 `--ttl 7d`, `--ttl 30d`. There is no forever; watching again extends it. A busy channel is read
 every 5 minutes, which can add up to a few dollars a day; a quiet one drops to hourly once it has
 sat still for a day.
+
+### Texts
+
+On a Mac, texts from one person, iMessage and SMS, in any conversation: `text:Pat` (a contact, by
+any part of their name), `text:+14155550100` or `text:pat@example.com`. A name takes every
+number and address the contact has; a name that matches more than one contact is refused with
+the matches, so give more of it. The watch is shown as `text:Pat Doe`, which `unwatch` takes
+back.
+
+The news is how many, never what they said: `text:Pat Doe | 2 messages`. Read them however the
+session reads texts. Tapbacks and your own messages don't count. Texts are read from the Messages
+app's database every minute, which costs nothing, so a text is news within about a minute however
+long they've been quiet. Like a channel, a texts watch never finishes: give it a longer `--ttl`.
+
+Inkling reads `~/Library/Messages/chat.db` and the Contacts databases, read-only, which needs Full
+Disk Access for the app inkling runs under: your terminal, usually. Without it, `watch` says it
+could not read them.
 
 ### Everyone in their own lane
 
@@ -512,6 +530,14 @@ token_command = "gh auth token"   # or token_env = "GITHUB_TOKEN"
 # interval = "15s"      # the shortest nap; otherwise it sleeps until a watch is due
 # idle_after = "5m"     # how long with nothing to do before it stands down
 # max_lifetime = "24h"  # how long one process runs before a fresh one takes over
+```
+
+Texts need no config either. Their databases can be moved, for testing:
+
+```toml
+[texts]
+# messages = "~/Library/Messages/chat.db"
+# contacts = "~/Library/Application Support/AddressBook"
 ```
 
 Slack needs no config. Two optional settings, for when the defaults don't fit:
