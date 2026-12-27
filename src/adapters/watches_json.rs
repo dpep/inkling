@@ -670,7 +670,10 @@ impl Watches {
     pub fn paused(&self, watch: &Watch) -> bool {
         !matches!(
             watch.reference,
-            Reference::SlackChannel { .. } | Reference::Texts { .. } | Reference::AllTexts { .. }
+            Reference::SlackChannel { .. }
+                | Reference::SlackInbox { .. }
+                | Reference::Texts { .. }
+                | Reference::AllTexts { .. }
         ) && !watch.owners.is_empty()
             && watch.owners.iter().all(|owner| self.departed(owner))
     }
@@ -2627,7 +2630,8 @@ mod tests {
                 name: _,
                 asked: _,
             }
-            | Reference::AllTexts { unknown: _ } => {}
+            | Reference::AllTexts { unknown: _ }
+            | Reference::SlackInbox { mentions: _ } => {}
         }
     }
 

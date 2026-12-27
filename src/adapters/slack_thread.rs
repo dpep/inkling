@@ -155,6 +155,36 @@ impl<R: Runner> MessageProvider for SlackThreads<R> {
         }
         Ok(status)
     }
+
+    /// One search. The reader's own messages are left out: what they sent
+    /// from their phone is in their DMs, but isn't someone writing to them.
+    fn inbox(&self, mentions: bool, oldest: Option<&str>) -> Result<ChannelStatus, RefError> {
+        let me = self
+            .me()
+            .ok_or_else(|| RefError::Other("can't tell whose Slack this is yet".into()))?;
+        // Search takes whole seconds, inclusive; what is at `oldest` itself
+        // isn't news, and the reading drops it.
+        let after = oldest.map(|ts| ts.split('.').next().unwrap_or(ts).to_string());
+        let read = self
+            .slack
+            .search_inbox(&me, mentions, after.as_deref())
+            .map_err(|error| match error {
+                ActivityError::Gone(why) | ActivityError::Failed(why) => RefError::Other(why),
+            })?;
+        let mut status = ChannelStatus {
+            more: read.more,
+            ..ChannelStatus::default()
+        };
+        for entry in read.channel.into_iter().filter(|entry| entry.user_id != me) {
+            if !entry.user_id.is_empty() && !entry.user_name.is_empty() {
+                status
+                    .names
+                    .insert(entry.user_id.clone(), entry.user_name.clone());
+            }
+            status.arrived.insert(entry.ts, entry.user_id);
+        }
+        Ok(status)
+    }
 }
 
 #[cfg(test)]
@@ -200,6 +230,48 @@ mod tests {
             ts: ts.into(),
             thread: thread.map(Into::into),
         }
+    }
+
+    /// Invented, in the shape the search prompt asks for: the reader's own
+    /// message among two from others, newest first.
+    const INBOX: &str = r#"{"channel":[
+        {"ts":"1786596300.000001","user_id":"U00000009","user_name":"dpepper"},
+        {"ts":"1786596200.000001","user_id":"U00000001","user_name":"alice"},
+        {"ts":"1786596100.000001","user_id":"U00000002","user_name":"bob"}
+    ],"more":false}"#;
+
+    #[test]
+    fn the_inbox_is_a_search_of_dms_that_leaves_out_my_own() {
+        let (slack, prompts) = threads(&[INBOX]);
+        let status = slack.inbox(false, Some("1786596000.123456")).unwrap();
+
+        let prompt = &prompts.borrow()[0];
+        assert!(
+            prompt.contains("slack_search_public_and_private"),
+            "{prompt}"
+        );
+        assert!(prompt.contains(r#"channel_types: "im,mpim""#), "{prompt}");
+        assert!(prompt.contains(r#"after: "1786596000""#), "{prompt}");
+        assert_eq!(
+            status.arrived.values().collect::<Vec<_>>(),
+            ["U00000002", "U00000001"]
+        );
+        assert_eq!(
+            status.names.get("U00000001").map(String::as_str),
+            Some("alice")
+        );
+    }
+
+    #[test]
+    fn mentions_are_a_search_for_my_id() {
+        let (slack, prompts) = threads(&[r#"{"channel":[],"more":false}"#]);
+        slack.inbox(true, None).unwrap();
+        let prompt = &prompts.borrow()[0];
+        assert!(prompt.contains(r#"keywords: ["<@U00000009>"]"#), "{prompt}");
+        assert!(
+            prompt.contains("limit: 1\n"),
+            "a baseline needs only the newest"
+        );
     }
 
     #[test]

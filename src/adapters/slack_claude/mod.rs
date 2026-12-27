@@ -40,6 +40,7 @@ pub struct ToolNames {
     pub search_channels: String,
     pub read_thread: String,
     pub read_user_profile: String,
+    pub search_messages: String,
     pub send: String,
 }
 
@@ -54,6 +55,7 @@ impl ToolNames {
             search_channels: qualify(&tools.search_channels),
             read_thread: qualify(&tools.read_thread),
             read_user_profile: qualify(&tools.read_user_profile),
+            search_messages: qualify(&tools.search_messages),
             send: qualify(&tools.send_message),
         }
     }
@@ -107,6 +109,9 @@ const ATTEMPTS: usize = 3;
 /// transient hiccup, not a rate limit — but back-to-back retries give an
 /// upstream blip no time at all to clear.
 const RETRY_DELAY: Duration = Duration::from_millis(1500);
+
+/// The search tool's maximum page.
+pub const SEARCH_PAGE: usize = 20;
 
 /// `slack_read_channel`'s maximum page.
 pub const CHANNEL_PAGE: usize = 100;
@@ -358,6 +363,60 @@ impl<R: Runner> SlackClaude<R> {
                 Err(error) => Err(unparsed(raw, error)),
             },
         )
+        .map_err(|error| match error.starts_with(GONE_MARK) {
+            true => ActivityError::Gone(error),
+            false => ActivityError::Failed(error),
+        })
+    }
+
+    /// Who wrote each DM and group DM to `me`, or each message that
+    /// @mentions them, from `after` (a Unix time, inclusive) — never what it
+    /// says. Search, newest first, one page: a busier stretch says `more`.
+    /// With no `after`, only the newest, for a baseline.
+    pub fn search_inbox(
+        &self,
+        me: &str,
+        mentions: bool,
+        after: Option<&str>,
+    ) -> Result<ChannelRead, ActivityError> {
+        let tool = &self.tools.search_messages;
+        let what = match mentions {
+            true => format!("keywords: [\"<@{me}>\"]\n"),
+            // The tool wants keywords or a filter; a date that excludes
+            // nothing satisfies it without narrowing the search.
+            false => "channel_types: \"im,mpim\"\nfilters: \"after:2000-01-01\"\n".to_string(),
+        };
+        let (bound, limit) = match after {
+            Some(after) => (format!("after: {after:?}\n"), SEARCH_PAGE),
+            None => (String::new(), 1),
+        };
+        let prompt = format!(
+            "Call {tool} with these exact arguments:\n\
+             {what}\
+             {bound}\
+             sort: \"timestamp\"\n\
+             limit: {limit}\n\
+             include_context: false\n\
+             natural_language_query: \"\"\n\
+             response_format: \"detailed\"\n\n\
+             Then output ONLY this JSON, no commentary and no code fence:\n\
+             {{\"channel\": [{{\"ts\": \"...\", \"user_id\": \"...\", \
+             \"user_name\": \"...\"}}], \"more\": false}}\n\n\
+             `channel` is every message result, in order; [] for none. `ts` is \
+             the Message_ts. `user_id` is the ID in parentheses after From. \
+             `user_name` is the name after From, before any <email>; never \
+             include the email. `more` is true when the tool offers a next page. \
+             Do not include message text.\n\
+             If the tool fails, output only its error code.",
+        );
+        self.attempt(&prompt, &[tool], |raw| {
+            parse_channel_read(raw)
+                .map(|mut read| {
+                    read.more |= read.channel.len() >= limit;
+                    read
+                })
+                .map_err(|error| unparsed(raw, error))
+        })
         .map_err(|error| match error.starts_with(GONE_MARK) {
             true => ActivityError::Gone(error),
             false => ActivityError::Failed(error),

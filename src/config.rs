@@ -164,6 +164,8 @@ pub struct SlackMcpTools {
     pub read_thread: String,
     #[serde(default = "d_read_user_profile")]
     pub read_user_profile: String,
+    #[serde(default = "d_search_messages")]
+    pub search_messages: String,
     #[serde(default = "d_send_message")]
     pub send_message: String,
 }
@@ -299,6 +301,9 @@ fn d_read_thread() -> String {
 fn d_read_user_profile() -> String {
     "slack_read_user_profile".into()
 }
+fn d_search_messages() -> String {
+    "slack_search_public_and_private".into()
+}
 fn d_send_message() -> String {
     "slack_send_message".into()
 }
@@ -311,6 +316,7 @@ impl Default for SlackMcpTools {
             search_channels: d_search_channels(),
             read_thread: d_read_thread(),
             read_user_profile: d_read_user_profile(),
+            search_messages: d_search_messages(),
             send_message: d_send_message(),
         }
     }

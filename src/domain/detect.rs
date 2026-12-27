@@ -740,7 +740,8 @@ impl Named {
                 | Reference::SlackMessage { .. }
                 | Reference::SlackChannel { .. }
                 | Reference::Texts { .. }
-                | Reference::AllTexts { .. },
+                | Reference::AllTexts { .. }
+                | Reference::SlackInbox { .. },
             ) => false,
         }
     }

@@ -122,6 +122,11 @@ fn hint(event: &Event) -> String {
             Axis::Reactions | Axis::Replies,
         ) => format!(" (thread {root})"),
         // A named channel shows `#name`, and Slack's tools want its id.
+        (Reference::SlackInbox { .. }, Axis::Messages) => event
+            .after
+            .as_ref()
+            .map(|ts| format!(" (after {ts})"))
+            .unwrap_or_default(),
         (Reference::SlackChannel { channel, name }, Axis::Messages) => {
             let id = name.as_ref().map(|_| channel.as_str());
             let after = event.after.as_ref().map(|ts| format!("after {ts}"));
@@ -281,6 +286,21 @@ pub fn more(event: &Event) -> Option<String> {
             }),
             _ => None,
         },
+        // The search that found them; `after` takes whole seconds.
+        Reference::SlackInbox { mentions } => {
+            let what = match mentions {
+                true => "keywords=[\"<@your id>\"]",
+                false => "channel_types=im,mpim",
+            };
+            let after = event
+                .after
+                .as_deref()
+                .map(|ts| format!(" after={}", ts.split('.').next().unwrap_or(ts)))
+                .unwrap_or_default();
+            Some(format!(
+                "slack_search_public_and_private {what}{after} sort=timestamp"
+            ))
+        }
         // Read with whatever the session reads texts with; inkling has no
         // command of its own that prints them.
         Reference::JiraIssue { .. } | Reference::Texts { .. } | Reference::AllTexts { .. } => None,
@@ -1076,6 +1096,24 @@ mod tests {
         assert_eq!(
             lookup(&posted),
             "slack_read_channel channel_id=C0E00000A oldest=1794976101.418449"
+        );
+
+        // The inbox is read back by the search that found it, in seconds.
+        let dmed = Event {
+            after: Some("1794976101.418449".into()),
+            ..on(
+                Reference::SlackInbox { mentions: false },
+                event(Axis::Messages, "0", "1", "@a"),
+            )
+        };
+        assert_eq!(
+            super::message(&dmed),
+            "inkling: slack:dms | 1 message from @a (after 1794976101.418449)"
+        );
+        assert_eq!(
+            lookup(&dmed),
+            "slack_search_public_and_private channel_types=im,mpim after=1794976101 \
+             sort=timestamp"
         );
     }
 

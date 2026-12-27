@@ -154,6 +154,7 @@ GitHub's 5,000 an hour per poll. Nothing to start or manage.
 inkling watch you/repo#42 AI-123    # a pull request or GitHub issue, and a Jira issue
 inkling watch https://acme.slack.com/archives/C0123ABCD/p1786596050245879
 inkling watch '#incidents' --ttl 7d  # a whole Slack channel
+inkling watch slack:dms --ttl 7d     # every DM to you; or slack:mentions
 inkling watch text:Pat --ttl 7d     # texts from a contact (macOS)
 inkling watch you/repo#44 --ttl 2h  # default is 72h; watching again can only extend it
 inkling watch                       # what's watched, and how long each has left before its TTL
@@ -274,6 +275,11 @@ A channel never finishes, so a standing watch wants a longer `--ttl` than the 72
 `--ttl 7d`, `--ttl 30d`. There is no forever; watching again extends it. A busy channel is read
 every 5 minutes, which can add up to a few dollars a day; a quiet one drops to hourly once it has
 sat still for a day.
+
+`slack:dms` watches every DM and group DM to you, and `slack:mentions` every message that
+@mentions you, anywhere. Both are a Slack search per read, so they are read like a channel, and
+their news says who wrote: `slack:dms | 1 message from @pat (after 1794976101.418449)`. Your own
+messages don't count.
 
 ### Texts
 

@@ -1499,6 +1499,16 @@ The transition then says `at least 100 messages from …` rather than a number
 it can't stand behind. Paging back with the cursor would be exact and cost a
 call per page; nobody has needed it.
 
+**Every DM, every mention.** `slack:dms` and `slack:mentions` are channels without a channel: one
+`slack_search_public_and_private` per read (`channel_types=im,mpim`, or the reader's `<@id>` as a
+keyword), newest first, one page of 20, from the last message seen in whole seconds. They reuse
+the channel's standing and schedule, so a quiet inbox drops to hourly like a quiet channel. The
+reader's own messages are dropped in the adapter, not by the model: a reply sent from a phone is
+in the DM, but isn't someone writing to them. The search tool insists on a keyword or a filter,
+so the DM search carries `after:2000-01-01`, which narrows nothing. Search indexes with a lag, so
+a DM can be a read late; a mention search for `<@id>` matched nothing live, since nobody had
+mentioned the reader, so it is the one shape not yet confirmed.
+
 **Fixtures.** Recorded from the bridge on the self-DM (a read with `oldest`,
 and a baseline that said `more`) and on #general, which has no messages at
 all. No transition has been seen live — nobody else posts in the test workspace,
