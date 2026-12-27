@@ -288,6 +288,10 @@ the name when exactly one contact has it, `text:+14155550100 (Pat Doe)`. Numbers
 last ten digits, so a name's numbers are shown as US `+1` numbers. `unwatch` takes the printed
 form back, or just `text:Pat Doe`.
 
+`'text:*'` watches texts from anyone, and `text:unknown` from anyone Contacts doesn't have: a
+new number, a contractor, a delivery. Their news says who wrote, by name or by number:
+`text:unknown | 1 message from +12125550199`. Quote the `*` from the shell.
+
 The news is how many, never what they said: `text:Pat Doe (+14155550100) | 2 messages`. Read
 them however the session reads texts. Tapbacks and your own messages don't count. Texts are read
 from the Messages app's database every minute, which costs nothing, so a text is news within

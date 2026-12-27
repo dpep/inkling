@@ -18,7 +18,8 @@ use crate::domain::model::{Reference, Source};
 use crate::domain::slack::ts_key;
 use crate::domain::watch::{Actors, Event, Sighting, Span, Standing};
 use crate::ports::{
-    Clock, JiraIssueProvider, MessageProvider, RefError, StatusProvider, StoreError, TextProvider,
+    Clock, JiraIssueProvider, MessageProvider, RefError, Senders, StatusProvider, StoreError,
+    TextProvider,
 };
 use crate::recall::Recall;
 use chrono::{DateTime, TimeDelta, Utc};
@@ -349,7 +350,9 @@ impl Poller<'_> {
                 Reference::JiraIssue { key } => keys.push(key.clone()),
                 Reference::SlackMessage { .. } => messages.push(reference.clone()),
                 Reference::SlackChannel { .. } => channels.push(reference.clone()),
-                Reference::Texts { .. } => texts.push(reference.clone()),
+                Reference::Texts { .. } | Reference::AllTexts { .. } => {
+                    texts.push(reference.clone())
+                }
             }
         }
 
@@ -471,8 +474,11 @@ impl Poller<'_> {
     ) {
         let watches = self.store.read();
         for reference in references {
-            let Reference::Texts { handles, .. } = reference else {
-                continue;
+            let senders = match reference {
+                Reference::Texts { handles, .. } => Senders::Of(handles),
+                Reference::AllTexts { unknown: false } => Senders::Anyone,
+                Reference::AllTexts { unknown: true } => Senders::Unknown,
+                _ => continue,
             };
             let before = match watches.watches.get(&reference.key()) {
                 Some(Watch {
@@ -487,14 +493,21 @@ impl Poller<'_> {
             };
             // A database that was empty reads from its start.
             let after = before.map(|newest| newest.unwrap_or(0));
-            match provider.read(handles, after) {
+            match provider.read(senders, after) {
                 Ok(status) => seen.push((
                     reference.clone(),
                     Sighting::new(
                         Standing::Texts {
                             count: 0,
                             newest: status.newest.or(before.flatten()),
-                            arrived: status.arrived,
+                            arrived: status.arrived.keys().copied().collect(),
+                            // A person's watch is named for them already.
+                            from: match senders {
+                                Senders::Of(_) => Vec::new(),
+                                Senders::Anyone | Senders::Unknown => {
+                                    status.arrived.into_iter().collect()
+                                }
+                            },
                         },
                         "",
                     ),
@@ -768,7 +781,7 @@ mod tests {
     impl TextProvider for ScriptedTexts {
         fn read(
             &self,
-            handles: &[String],
+            senders: Senders,
             after: Option<i64>,
         ) -> Result<crate::ports::TextStatus, RefError> {
             self.asked.borrow_mut().push(after);
@@ -779,8 +792,11 @@ mod tests {
                     None => Default::default(),
                     Some(after) => from
                         .range(after + 1..)
-                        .filter(|(_, who)| handles.contains(who))
-                        .map(|(row, _)| *row)
+                        .filter(|(_, who)| match senders {
+                            Senders::Of(handles) => handles.contains(who),
+                            Senders::Anyone | Senders::Unknown => true,
+                        })
+                        .map(|(row, who)| (*row, who.clone()))
                         .collect(),
                 },
             })
@@ -1033,6 +1049,24 @@ mod tests {
         );
         assert_eq!(polled.events[0].detail, None);
         assert_eq!(*h.texts.asked.borrow(), [None, Some(1), Some(1)]);
+    }
+
+    #[test]
+    fn a_text_to_a_watch_on_anyone_says_who_sent_it() {
+        let h = Harness::new("texts-anyone");
+        h.texts.text("Pat Doe");
+        h.watch(&Reference::AllTexts { unknown: false });
+        assert!(h.poll().events.is_empty(), "baseline");
+
+        h.texts.text("+12125550199");
+        h.texts.text("Pat Doe");
+        h.texts.text("+12125550199");
+        let polled = h.poll();
+        assert_eq!(polled.events.len(), 1);
+        assert_eq!(
+            polled.events[0].detail.as_deref(),
+            Some("+12125550199, Pat Doe")
+        );
     }
 
     #[test]

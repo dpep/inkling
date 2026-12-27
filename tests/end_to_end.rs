@@ -171,3 +171,17 @@ fn a_text_from_someone_watched_by_name_is_news_but_never_its_words() {
     let unwatched = world.inkling(&["unwatch", "text:Pat Doe"], "");
     assert!(unwatched.contains("text:Pat Doe"), "{unwatched}");
 }
+
+#[test]
+fn a_text_from_a_stranger_is_news_to_a_watch_on_unknowns() {
+    let world = World::new("texts-unknown");
+    world.contacts(&[("Pat", "Doe", &["(415) 555-0100"])]);
+    world.handles(&[(1, "+14155550100"), (2, "+14155550122")]);
+    world.text(Some(1));
+    let watched = world.inkling(&["watch", "text:unknown"], "");
+    assert!(watched.contains("text:unknown"), "{watched}");
+
+    world.text(Some(1));
+    world.text(Some(2));
+    world.told("text:unknown | 1 message from +14155550122");
+}

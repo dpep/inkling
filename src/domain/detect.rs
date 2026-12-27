@@ -739,7 +739,8 @@ impl Named {
                 Reference::JiraIssue { .. }
                 | Reference::SlackMessage { .. }
                 | Reference::SlackChannel { .. }
-                | Reference::Texts { .. },
+                | Reference::Texts { .. }
+                | Reference::AllTexts { .. },
             ) => false,
         }
     }

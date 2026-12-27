@@ -6,19 +6,21 @@
 //! terminal, usually — which no error here can grant.
 
 use crate::domain::texts::{Person, handle_key, merged};
-use crate::ports::{RefError, TextProvider, TextStatus};
+use crate::ports::{RefError, Senders, TextProvider, TextStatus};
 use rusqlite::{Connection, OpenFlags};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
-/// The Messages database, `~/Library/Messages/chat.db`.
+/// The Messages database, `~/Library/Messages/chat.db`, and the Contacts
+/// directory that names who wrote.
 pub struct TextsDb {
     path: PathBuf,
+    contacts: PathBuf,
 }
 
 impl TextsDb {
-    pub fn new(path: PathBuf) -> Self {
-        Self { path }
+    pub fn new(path: PathBuf, contacts: PathBuf) -> Self {
+        Self { path, contacts }
     }
 }
 
@@ -37,7 +39,7 @@ fn open(path: &Path) -> Result<Connection, String> {
 }
 
 impl TextProvider for TextsDb {
-    fn read(&self, handles: &[String], after: Option<i64>) -> Result<TextStatus, RefError> {
+    fn read(&self, senders: Senders, after: Option<i64>) -> Result<TextStatus, RefError> {
         let read = || -> Result<TextStatus, String> {
             let db = open(&self.path)?;
             let failed = |e: rusqlite::Error| format!("{}: {e}", self.path.display());
@@ -47,43 +49,64 @@ impl TextProvider for TextsDb {
             let (Some(after), Some(newest)) = (after, newest) else {
                 return Ok(TextStatus {
                     newest,
-                    arrived: BTreeSet::new(),
+                    arrived: BTreeMap::new(),
                 });
+            };
+            // Who a handle is, by its key: only a read of anyone needs it.
+            let known: HashMap<String, String> = match senders {
+                Senders::Of(_) => HashMap::new(),
+                Senders::Anyone | Senders::Unknown => people(&self.contacts)?
+                    .into_iter()
+                    .flat_map(|p| p.handles.into_iter().map(move |h| (h, p.name.clone())))
+                    .collect(),
             };
             // One person is often several handles — a number for SMS and for
             // iMessage, an address — each its own row.
             let mut rows = db.prepare("SELECT ROWID, id FROM handle").map_err(failed)?;
-            let theirs: Vec<i64> = rows
+            let wanted: HashMap<i64, String> = rows
                 .query_map([], |row| {
                     Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
                 })
                 .map_err(failed)?
                 .filter_map(Result::ok)
-                .filter(|(_, id)| handle_key(id).is_some_and(|key| handles.contains(&key)))
-                .map(|(rowid, _)| rowid)
+                .filter_map(|(rowid, id)| {
+                    let name = handle_key(&id).and_then(|key| known.get(&key).cloned());
+                    let wanted = match senders {
+                        Senders::Of(handles) => {
+                            handle_key(&id).is_some_and(|key| handles.contains(&key))
+                        }
+                        Senders::Anyone => true,
+                        Senders::Unknown => name.is_none(),
+                    };
+                    wanted.then(|| (rowid, name.unwrap_or(id)))
+                })
                 .collect();
-            if theirs.is_empty() {
+            if wanted.is_empty() {
                 return Ok(TextStatus {
                     newest: Some(newest),
-                    arrived: BTreeSet::new(),
+                    arrived: BTreeMap::new(),
                 });
             }
-            let listed: Vec<String> = theirs.iter().map(i64::to_string).collect();
             // Not tapbacks (associated messages) or group events (item types):
             // only what they wrote.
-            let sql = format!(
-                "SELECT ROWID FROM message \
-                 WHERE ROWID > ?1 AND ROWID <= ?2 AND is_from_me = 0 \
-                 AND coalesce(associated_message_type, 0) = 0 AND coalesce(item_type, 0) = 0 \
-                 AND handle_id IN ({})",
-                listed.join(",")
-            );
-            let mut found = db.prepare(&sql).map_err(failed)?;
-            let arrived = found
-                .query_map([after, newest], |row| row.get::<_, i64>(0))
-                .map_err(failed)?
-                .collect::<Result<BTreeSet<i64>, _>>()
+            let mut found = db
+                .prepare(
+                    "SELECT ROWID, handle_id FROM message \
+                     WHERE ROWID > ?1 AND ROWID <= ?2 AND is_from_me = 0 \
+                     AND coalesce(associated_message_type, 0) = 0 \
+                     AND coalesce(item_type, 0) = 0",
+                )
                 .map_err(failed)?;
+            let arrived = found
+                .query_map([after, newest], |row| {
+                    Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+                })
+                .map_err(failed)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(failed)?
+                .into_iter()
+                .filter_map(|(row, handle)| Some((row, wanted.get(&handle)?.clone())))
+                .collect();
             Ok(TextStatus {
                 newest: Some(newest),
                 arrived,
@@ -248,7 +271,12 @@ mod tests {
                 (PAT_BY_EMAIL, "Pat@Example.com"),
             ],
         );
-        (path.clone(), TextsDb::new(path))
+        let contacts = dir.path().join("contacts");
+        fixture::contacts(
+            &contacts,
+            &[("Pat", "Doe", &["(415) 555-0100", "pat@example.com"])],
+        );
+        (path.clone(), TextsDb::new(path, contacts))
     }
 
     fn pat() -> Vec<String> {
@@ -261,7 +289,7 @@ mod tests {
         let (path, db) = messages(&dir);
         fixture::text(&path, Some(PAT));
         fixture::text(&path, Some(SAM));
-        let status = db.read(&pat(), None).unwrap();
+        let status = db.read(Senders::Of(&pat()), None).unwrap();
         assert_eq!(status.newest, Some(2));
         assert!(status.arrived.is_empty());
     }
@@ -275,9 +303,35 @@ mod tests {
         fixture::text(&path, Some(SAM)); // 3: someone else
         fixture::text(&path, None); // 4: mine
         fixture::text(&path, Some(PAT_BY_EMAIL)); // 5: theirs, by address
-        let status = db.read(&pat(), Some(1)).unwrap();
+        let status = db.read(Senders::Of(&pat()), Some(1)).unwrap();
         assert_eq!(status.newest, Some(5));
-        assert_eq!(status.arrived, BTreeSet::from([2, 5]));
+        assert_eq!(status.arrived.into_keys().collect::<Vec<_>>(), [2, 5]);
+    }
+
+    #[test]
+    fn a_read_of_anyone_names_who_contacts_knows() {
+        let dir = TempDir::new("texts-anyone");
+        let (path, db) = messages(&dir);
+        fixture::text(&path, Some(PAT)); // 1: before
+        fixture::text(&path, Some(SAM)); // 2: a stranger
+        fixture::text(&path, None); // 3: mine
+        fixture::text(&path, Some(PAT_BY_EMAIL)); // 4: known, by address
+        let status = db.read(Senders::Anyone, Some(1)).unwrap();
+        assert_eq!(
+            status.arrived,
+            BTreeMap::from([(2, "+14155550122".into()), (4, "Pat Doe".into())])
+        );
+    }
+
+    #[test]
+    fn a_read_of_unknowns_leaves_out_whoever_contacts_has() {
+        let dir = TempDir::new("texts-unknown");
+        let (path, db) = messages(&dir);
+        fixture::text(&path, Some(PAT));
+        fixture::text(&path, Some(SAM));
+        fixture::text(&path, Some(PAT_BY_EMAIL));
+        let status = db.read(Senders::Unknown, Some(0)).unwrap();
+        assert_eq!(status.arrived, BTreeMap::from([(2, "+14155550122".into())]));
     }
 
     #[test]
@@ -292,14 +346,22 @@ mod tests {
                 [PAT],
             )
             .unwrap();
-        assert!(db.read(&pat(), Some(1)).unwrap().arrived.is_empty());
+        assert!(
+            db.read(Senders::Of(&pat()), Some(1))
+                .unwrap()
+                .arrived
+                .is_empty()
+        );
     }
 
     #[test]
     fn a_missing_database_is_an_error_not_an_end() {
         let dir = TempDir::new("texts-missing");
-        let db = TextsDb::new(dir.path().join("nope.db"));
-        assert!(matches!(db.read(&pat(), Some(1)), Err(RefError::Other(_))));
+        let db = TextsDb::new(dir.path().join("nope.db"), dir.path().join("contacts"));
+        assert!(matches!(
+            db.read(Senders::Of(&pat()), Some(1)),
+            Err(RefError::Other(_))
+        ));
     }
 
     #[test]

@@ -93,6 +93,11 @@ pub enum Standing {
         newest: Option<i64>,
         #[serde(default)]
         arrived: BTreeSet<i64>,
+        /// Who sent each of `arrived`, by row, when the watch is on more
+        /// than one person: the reference can't say. A list, not a map: a
+        /// tagged enum can't read a map's number keys back.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        from: Vec<(i64, String)>,
     },
 }
 
@@ -745,26 +750,37 @@ pub fn reading(before: Option<&Standing>, after: &Sighting) -> Reading {
                 moved.extend(said);
             }
         }
-        Standing::Texts { count, arrived, .. } => {
+        Standing::Texts {
+            count,
+            arrived,
+            from,
+            ..
+        } => {
             if let Some(Standing::Texts {
                 count: had,
                 newest: was,
                 ..
             }) = before
             {
-                let new = arrived
+                let new: Vec<&i64> = arrived
                     .iter()
                     .filter(|row| was.is_none_or(|was| **row > was))
-                    .count() as u64;
-                *count = had + new;
-                if new > 0 {
-                    // Who sent them is the reference itself; what they say
-                    // is for the reader to look up.
-                    moved.push(Transition::new(
-                        Axis::Messages,
-                        had.to_string(),
-                        count.to_string(),
-                    ));
+                    .collect();
+                *count = had + new.len() as u64;
+                if !new.is_empty() {
+                    // Who sent them, when the reference doesn't say; what
+                    // they say is for the reader to look up.
+                    let mut senders: Vec<&str> = Vec::new();
+                    let sent = |row: &&i64| from.iter().find(|(r, _)| r == *row).map(|(_, n)| n);
+                    for name in new.iter().filter_map(sent) {
+                        if !senders.contains(&name.as_str()) {
+                            senders.push(name);
+                        }
+                    }
+                    moved.push(Transition {
+                        detail: (!senders.is_empty()).then(|| senders.join(", ")),
+                        ..Transition::new(Axis::Messages, had.to_string(), count.to_string())
+                    });
                 }
             }
         }
@@ -1517,6 +1533,7 @@ mod tests {
             count: 0,
             newest,
             arrived: arrived.iter().copied().collect(),
+            from: Vec::new(),
         }
     }
 

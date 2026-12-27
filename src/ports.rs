@@ -167,21 +167,33 @@ pub trait MessageProvider {
     }
 }
 
-/// What one read of a person's texts found.
+/// Whose texts a read is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Senders<'a> {
+    /// These handles, as `handle_key` writes them.
+    Of(&'a [String]),
+    Anyone,
+    /// Anyone Contacts doesn't have.
+    Unknown,
+}
+
+/// What one read of texts found.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TextStatus {
     /// The newest message on this Mac, from anyone: where the next read
     /// starts. `None` only when there are no messages at all.
     pub newest: Option<i64>,
-    /// Their messages after the place the read started, by row id.
-    pub arrived: std::collections::BTreeSet<i64>,
+    /// The messages after the place the read started, by row id, each with
+    /// who sent it: their name in Contacts when a read of anyone has it,
+    /// else their handle as Messages writes it.
+    pub arrived: std::collections::BTreeMap<i64, String>,
 }
 
 /// Texts, read from the Messages app's database on this Mac.
 pub trait TextProvider {
-    /// Messages from any of `handles` after row `after`, or with `None` just
-    /// where the newest message is, for a baseline.
-    fn read(&self, handles: &[String], after: Option<i64>) -> Result<TextStatus, RefError>;
+    /// Messages from `senders` after row `after`, or with `None` just where
+    /// the newest message is, for a baseline.
+    fn read(&self, senders: Senders, after: Option<i64>) -> Result<TextStatus, RefError>;
 }
 
 /// Where a wait gets its readings.

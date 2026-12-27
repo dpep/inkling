@@ -52,15 +52,20 @@ pub fn merged(found: impl IntoIterator<Item = Person>) -> Vec<Person> {
     people
 }
 
-/// The texts watch `who` names: a phone number or email address, shown as
-/// given and with the name of the one contact who has it, or a contact by
-/// name. A name is matched
+/// The texts watch `who` names: `*` for anyone, `unknown` for anyone not in
+/// Contacts, a phone number or email address, shown as given and with the
+/// name of the one contact who has it, or a contact by name. A name is matched
 /// whole first, then as part of one name; more than one person matching is
 /// refused, so a watch is never on someone other than who was meant.
 pub fn texts_from(who: &str, people: &[Person]) -> Result<Reference, String> {
     let who = who.trim();
     if who.is_empty() {
         return Err("text: needs a name, phone number or email address".into());
+    }
+    match who.to_lowercase().as_str() {
+        "*" => return Ok(Reference::AllTexts { unknown: false }),
+        "unknown" => return Ok(Reference::AllTexts { unknown: true }),
+        _ => {}
     }
     if let Some(handle) = handle_key(who) {
         let owners: Vec<&Person> = people
