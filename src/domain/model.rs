@@ -145,6 +145,26 @@ impl Reference {
         }
     }
 
+    /// What `watch` takes back to name this again: the printed form, except
+    /// for a person's texts, which it names as asked, or by name.
+    pub fn target(&self) -> String {
+        match self {
+            Reference::Texts {
+                asked: Some(asked), ..
+            } => format!("text:{asked}"),
+            Reference::Texts {
+                name: Some(name), ..
+            } => format!("text:{name}"),
+            Reference::Texts { .. }
+            | Reference::GitHub { .. }
+            | Reference::JiraIssue { .. }
+            | Reference::SlackMessage { .. }
+            | Reference::SlackChannel { .. }
+            | Reference::SlackInbox { .. }
+            | Reference::AllTexts { .. } => self.to_string(),
+        }
+    }
+
     /// Whether `other` names the same thing, however fully. `==` also compares
     /// what only says how to read or print it: a thread, a channel's name.
     pub fn same(&self, other: &Reference) -> bool {

@@ -245,17 +245,7 @@ pub fn tally(count: u64, noun: Noun, partial: bool, from: &[&str], tags: &[&str]
 /// never carries. Slack's is the MCP tool call an agent would make.
 pub fn more(event: &Event) -> Option<String> {
     if event.ended() == Some(End::Expired) {
-        // What `watch` takes back: a person's printed form, with its numbers,
-        // isn't.
-        let target = match &event.reference {
-            Reference::Texts {
-                asked: Some(asked), ..
-            } => format!("text:{asked}"),
-            Reference::Texts {
-                name: Some(name), ..
-            } => format!("text:{name}"),
-            other => other.to_string(),
-        };
+        let target = event.reference.target();
         return Some(format!("inkling watch '{target}' --ttl 7d"));
     }
     match &event.reference {

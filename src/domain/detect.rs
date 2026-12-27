@@ -1452,6 +1452,74 @@ mod tests {
         assert!(target("slack:inbox").is_err(), "a typo, not a channel");
     }
 
+    #[test]
+    fn what_a_reference_says_to_watch_it_again_names_it() {
+        let texts = |name: Option<&str>, asked: Option<&str>| Reference::Texts {
+            handles: vec!["4155550100".into()],
+            name: name.map(Into::into),
+            asked: asked.map(Into::into),
+        };
+        // `None`: the same reference back; otherwise what a lookup resolves.
+        let cases = [
+            (Reference::github("github.com", "o", "r", 7), None),
+            (Reference::JiraIssue { key: "AI-1".into() }, None),
+            (
+                Reference::SlackMessage {
+                    channel: "C0123ABCD".into(),
+                    ts: "1786596050.245879".into(),
+                    thread: Some("1786596000.123456".into()),
+                },
+                None,
+            ),
+            (
+                Reference::SlackChannel {
+                    channel: "C0123ABCD".into(),
+                    name: None,
+                },
+                None,
+            ),
+            (
+                Reference::SlackChannel {
+                    channel: "C0123ABCD".into(),
+                    name: Some("eng".into()),
+                },
+                Some(Target::Channel("#eng".into())),
+            ),
+            (Reference::SlackInbox { mentions: false }, None),
+            (Reference::SlackInbox { mentions: true }, None),
+            (
+                texts(Some("Pat Doe"), None),
+                Some(Target::Texts("Pat Doe".into())),
+            ),
+            (
+                texts(Some("Pat Doe"), Some("+14155550100")),
+                Some(Target::Texts("+14155550100".into())),
+            ),
+            (
+                texts(None, None),
+                Some(Target::Texts("+14155550100".into())),
+            ),
+            (
+                Reference::AllTexts { unknown: false },
+                Some(Target::Texts("*".into())),
+            ),
+            (
+                Reference::AllTexts { unknown: true },
+                Some(Target::Texts("unknown".into())),
+            ),
+        ];
+        for (reference, resolved) in cases {
+            let parsed = target(&reference.target());
+            match (parsed, resolved) {
+                (Ok(Target::Reference(back)), None) => {
+                    assert!(back.same(&reference), "{reference}: {back}")
+                }
+                (parsed, Some(resolved)) => assert_eq!(parsed, Ok(resolved), "{reference}"),
+                (parsed, None) => panic!("{reference}: {parsed:?}"),
+            }
+        }
+    }
+
     fn issue(key: &str) -> Target {
         Target::Reference(Reference::JiraIssue {
             key: key.to_string(),
