@@ -1520,7 +1520,8 @@ answered the same way: no filter, every message from them is news, and only when
   several matches are refused with their names. The handles are stored, so a read never touches
   Contacts, and a contact edited later doesn't move the watch. The printed form (`text:Pat Doe`)
   resolves through the watch list for `unwatch`, so a contact renamed since can still be stopped.
-  A number or address is watched as given and named when Contacts knows it.
+  A number or address is watched, and its news shown, as given: the line names whoever the watch
+  was asked for, a person by name and a number by number.
 - **Read by row, not by time.** The standing is the count, the newest `message.ROWID` on the Mac,
   and what the last read found after it. A text synced late — the Mac asleep — keeps its sent
   time but takes the next row, so a cursor by time would skip it. The baseline is the newest row

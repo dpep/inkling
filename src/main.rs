@@ -1999,11 +1999,13 @@ fn named<R: slack_claude::Runner>(
 /// without them.
 fn texts_from(who: &str, config: &Config) -> Result<inkling::domain::model::Reference, String> {
     use inkling::domain::texts::{handle_key, texts_from};
-    match inkling::adapters::texts_db::people(&config.texts.contacts()) {
-        Ok(people) => texts_from(who, &people),
-        Err(_) if handle_key(who).is_some() => texts_from(who, &[]),
-        Err(error) => Err(format!("text:{who}: can't read Contacts: {error}")),
+    // A number or address is the watch as asked; only a name needs Contacts.
+    if handle_key(who).is_some() {
+        return texts_from(who, &[]);
     }
+    let people = inkling::adapters::texts_db::people(&config.texts.contacts())
+        .map_err(|error| format!("text:{who}: can't read Contacts: {error}"))?;
+    texts_from(who, &people)
 }
 
 /// A Slack channel by `#name` or by id, named when that is known.

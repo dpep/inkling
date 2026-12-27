@@ -53,7 +53,7 @@ pub fn merged(found: impl IntoIterator<Item = Person>) -> Vec<Person> {
 }
 
 /// The texts watch `who` names: a phone number or email address as given,
-/// named when Contacts knows it, or a contact by name. A name is matched
+/// and shown as given, or a contact by name. A name is matched
 /// whole first, then as part of one name; more than one person matching is
 /// refused, so a watch is never on someone other than who was meant.
 pub fn texts_from(who: &str, people: &[Person]) -> Result<Reference, String> {
@@ -62,13 +62,9 @@ pub fn texts_from(who: &str, people: &[Person]) -> Result<Reference, String> {
         return Err("text: needs a name, phone number or email address".into());
     }
     if let Some(handle) = handle_key(who) {
-        let name = people
-            .iter()
-            .find(|p| p.handles.contains(&handle))
-            .map(|p| p.name.clone());
         return Ok(Reference::Texts {
             handles: vec![handle],
-            name,
+            name: None,
         });
     }
     let lower = who.to_lowercase();
@@ -163,11 +159,9 @@ mod tests {
     }
 
     #[test]
-    fn a_number_is_watched_as_given_and_named_when_known() {
+    fn a_number_is_watched_and_shown_as_given_even_when_contacts_knows_it() {
         let known = texts_from("(415) 555-0100", &people()).unwrap();
-        assert_eq!(known.to_string(), "text:Pat Doe");
-        let stranger = texts_from("+1 212 555 0199", &people()).unwrap();
-        assert_eq!(stranger.to_string(), "text:2125550199");
+        assert_eq!(known.to_string(), "text:4155550100");
     }
 
     #[test]
