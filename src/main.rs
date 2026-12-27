@@ -1341,9 +1341,13 @@ fn wait_targets(
 
     // Named, not parsed: `text:` and the inbox would otherwise read as a
     // malformed Slack link.
-    if let Some(target) = targets.iter().find(|t| {
-        let t = t.trim().to_lowercase();
-        t.starts_with("text:") || t == "slack:dms" || t == "slack:mentions"
+    if let Some(target) = targets.iter().find_map(|t| {
+        let t = t.trim();
+        let lower = t.to_lowercase();
+        match texts_named(t) {
+            Some(who) => Some(format!("text:{who}")),
+            None => (lower == "slack:dms" || lower == "slack:mentions").then_some(lower),
+        }
     }) {
         return Err(format!(
             "{target}: wait takes pull requests and GitHub issues — use \
@@ -1953,7 +1957,9 @@ fn watch_target(
     use inkling::domain::model::Reference;
 
     let target = target.trim();
-    if target.starts_with("text:") {
+    if let Some(who) = texts_named(target) {
+        let target = format!("text:{who}");
+        let target = target.as_str();
         // The form inkling prints texts in, or just the name in it, taken back
         // as it is: the person's contact may have changed since.
         let printed = known.iter().find(|r| match r {
@@ -2004,6 +2010,12 @@ fn watch_target(
             number,
         } => complete(owner, repo, number, hosts, known),
     }
+}
+
+/// Who `text:who` names, in any case.
+fn texts_named(target: &str) -> Option<&str> {
+    let prefix = target.get(..5)?;
+    prefix.eq_ignore_ascii_case("text:").then(|| &target[5..])
 }
 
 /// What a target names rather than spells out: a person's texts by
@@ -3400,12 +3412,12 @@ mod tests {
             (
                 " text:Pat ",
                 same("slack:text:Pat"),
-                watch_instead(" text:Pat "),
+                watch_instead("text:Pat"),
             ),
             (
                 "TEXT:Pat",
-                (takes("TEXT:Pat", "watch"), takes("TEXT:Pat", "unwatch")),
-                watch_instead("TEXT:Pat"),
+                same("slack:text:Pat"),
+                watch_instead("text:Pat"),
             ),
             ("text:*", same("slack:text:*"), watch_instead("text:*")),
             (
@@ -3446,11 +3458,11 @@ mod tests {
                 watch_instead("text:Sam Roe"),
             ),
             ("slack:dms", same("slack:dms"), watch_instead("slack:dms")),
-            ("SLACK:DMS", same("slack:dms"), watch_instead("SLACK:DMS")),
+            ("SLACK:DMS", same("slack:dms"), watch_instead("slack:dms")),
             (
                 "slack:Mentions",
                 same("slack:mentions"),
-                watch_instead("slack:Mentions"),
+                watch_instead("slack:mentions"),
             ),
             (
                 "slack:inbox",
