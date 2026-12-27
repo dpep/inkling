@@ -82,6 +82,18 @@ pub enum Standing {
         #[serde(default)]
         more: bool,
     },
+    /// Texts from one person: the newest message the last read saw, and
+    /// what it found after the one before, by the Messages database's row id.
+    /// Row ids rather than send times: a text synced late keeps the time it
+    /// was sent, but takes the next row. `count` is `Channel`'s.
+    Texts {
+        #[serde(default)]
+        count: u64,
+        #[serde(default)]
+        newest: Option<i64>,
+        #[serde(default)]
+        arrived: BTreeSet<i64>,
+    },
 }
 
 impl Standing {
@@ -95,7 +107,7 @@ impl Standing {
             Standing::GitHub { state, .. } => state.is_terminal(),
             Standing::JiraIssue { category, .. } => *category == Category::Done,
             // A conversation never finishes; the watch's deadline ends it.
-            Standing::Message { .. } | Standing::Channel { .. } => false,
+            Standing::Message { .. } | Standing::Channel { .. } | Standing::Texts { .. } => false,
         }
     }
 }
@@ -130,7 +142,7 @@ impl Axis {
     pub fn of(reference: &Reference) -> Axis {
         match reference.source() {
             Source::Jira => Axis::Status,
-            Source::GitHub | Source::Slack => Axis::State,
+            Source::GitHub | Source::Slack | Source::Texts => Axis::State,
         }
     }
 
@@ -733,6 +745,29 @@ pub fn reading(before: Option<&Standing>, after: &Sighting) -> Reading {
                 moved.extend(said);
             }
         }
+        Standing::Texts { count, arrived, .. } => {
+            if let Some(Standing::Texts {
+                count: had,
+                newest: was,
+                ..
+            }) = before
+            {
+                let new = arrived
+                    .iter()
+                    .filter(|row| was.is_none_or(|was| **row > was))
+                    .count() as u64;
+                *count = had + new;
+                if new > 0 {
+                    // Who sent them is the reference itself; what they say
+                    // is for the reader to look up.
+                    moved.push(Transition::new(
+                        Axis::Messages,
+                        had.to_string(),
+                        count.to_string(),
+                    ));
+                }
+            }
+        }
         Standing::JiraIssue { .. } | Standing::Message { .. } => {}
     }
     Reading { standing, moved }
@@ -791,7 +826,8 @@ fn compared(before: &Standing, standing: &Standing, after: &Sighting) -> Vec<Tra
             Standing::GitHub { .. }
             | Standing::JiraIssue { .. }
             | Standing::Message { .. }
-            | Standing::Channel { .. },
+            | Standing::Channel { .. }
+            | Standing::Texts { .. },
             _,
         ) => Vec::new(),
     }
@@ -1474,6 +1510,40 @@ mod tests {
         let moved = changed(Some(&before), &after);
         assert_eq!(moved[0].detail.as_deref(), Some("@dpepper"));
         assert_eq!(moved[0].made, Made::Posted(ts(&["1.000002"])));
+    }
+
+    fn texts(newest: Option<i64>, arrived: &[i64]) -> Standing {
+        Standing::Texts {
+            count: 0,
+            newest,
+            arrived: arrived.iter().copied().collect(),
+        }
+    }
+
+    #[test]
+    fn texts_that_arrive_are_counted_and_never_quoted() {
+        let mut before = texts(Some(40), &[]);
+        if let Standing::Texts { count, .. } = &mut before {
+            *count = 2;
+        }
+        let read = reading(Some(&before), &seen_message(texts(Some(42), &[41, 42])));
+        assert_eq!(labels(&read.moved), [("messages", "2", "4")]);
+        assert_eq!(read.moved[0].detail, None);
+        assert!(matches!(read.standing, Standing::Texts { count: 4, .. }));
+    }
+
+    #[test]
+    fn texts_already_counted_are_not_news_again() {
+        // Two pollers racing: the slower one's read reaches back past the
+        // newest the store already holds.
+        let before = texts(Some(42), &[41, 42]);
+        let read = reading(Some(&before), &seen_message(texts(Some(42), &[41, 42])));
+        assert!(read.moved.is_empty());
+    }
+
+    #[test]
+    fn the_first_texts_reading_is_a_baseline() {
+        assert!(changed(None, &seen_message(texts(Some(42), &[]))).is_empty());
     }
 
     fn ts(all: &[&str]) -> BTreeSet<String> {

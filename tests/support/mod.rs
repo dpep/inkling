@@ -36,8 +36,11 @@ impl World {
 
         let github = GitHub::start();
         let config = format!(
-            "[github]\napi_url = \"{}\"\ntoken_command = \"echo token\"\n[serve]\ninterval = \"1s\"\n",
-            github.url
+            "[github]\napi_url = \"{}\"\ntoken_command = \"echo token\"\n[serve]\ninterval = \"1s\"\n\
+             [texts]\nmessages = \"{}\"\ncontacts = \"{}\"\n",
+            github.url,
+            dir.join("chat.db").display(),
+            dir.join("contacts").display(),
         );
         std::fs::write(dir.join("config.toml"), config).unwrap();
 
@@ -180,6 +183,21 @@ impl World {
     }
 
     /// Keep the server reading until `n` changes have been recorded in all.
+    /// Contacts, as `(first, last, phones and addresses)`.
+    pub fn contacts(&self, people: &[(&str, &str, &[&str])]) {
+        inkling::adapters::texts_db::fixture::contacts(&self.dir.join("contacts"), people);
+    }
+
+    /// A Messages database knowing these handles, by row id.
+    pub fn handles(&self, handles: &[(i64, &str)]) {
+        inkling::adapters::texts_db::fixture::messages(&self.dir.join("chat.db"), handles);
+    }
+
+    /// A text from the handle with this row id, or from me when `None`.
+    pub fn text(&self, handle: Option<i64>) {
+        inkling::adapters::texts_db::fixture::text(&self.dir.join("chat.db"), handle);
+    }
+
     pub fn read_until(&self, n: usize) -> Vec<Event> {
         self.eventually(&format!("{n} events"), || self.events().len() >= n);
         self.events()

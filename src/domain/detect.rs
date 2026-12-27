@@ -738,7 +738,8 @@ impl Named {
                 Named::Number { .. } | Named::Branch { .. },
                 Reference::JiraIssue { .. }
                 | Reference::SlackMessage { .. }
-                | Reference::SlackChannel { .. },
+                | Reference::SlackChannel { .. }
+                | Reference::Texts { .. },
             ) => false,
         }
     }

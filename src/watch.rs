@@ -18,7 +18,7 @@ use crate::domain::model::{Reference, Source};
 use crate::domain::slack::ts_key;
 use crate::domain::watch::{Actors, Event, Sighting, Span, Standing};
 use crate::ports::{
-    Clock, JiraIssueProvider, MessageProvider, RefError, StatusProvider, StoreError,
+    Clock, JiraIssueProvider, MessageProvider, RefError, StatusProvider, StoreError, TextProvider,
 };
 use crate::recall::Recall;
 use chrono::{DateTime, TimeDelta, Utc};
@@ -32,6 +32,8 @@ pub struct Poller<'a> {
     /// `claude -p` call of seconds to a minute, which a prompt hook's budget
     /// can't hold; the resident server and the explicit commands read them.
     pub slack: Option<&'a dyn MessageProvider>,
+    /// `None` leaves texts unread by this caller: only this Mac has them.
+    pub texts: Option<&'a dyn TextProvider>,
     pub clock: &'a dyn Clock,
     /// Where readings are also remembered, for `inkling recall`. A side
     /// effect only: nothing here reads it back, and a failed write is
@@ -77,6 +79,10 @@ fn is_slack(reference: &Reference) -> bool {
 
 fn is_jira(reference: &Reference) -> bool {
     reference.source() == Source::Jira
+}
+
+fn is_texts(reference: &Reference) -> bool {
+    reference.source() == Source::Texts
 }
 
 /// Whether anything a caller without the bridge would read is due: what the
@@ -177,7 +183,8 @@ impl Poller<'_> {
         let (mut github, mut jira, mut slack) = (Vec::new(), Vec::new(), Vec::new());
         for reference in references {
             match reference.source() {
-                Source::GitHub => github.push(reference),
+                // Texts are a local read, quick enough to share GitHub's turn.
+                Source::GitHub | Source::Texts => github.push(reference),
                 Source::Jira => jira.push(reference),
                 Source::Slack => slack.push(reference),
             }
@@ -207,7 +214,8 @@ impl Poller<'_> {
             watched = polled.watched,
             // Split by provider because they cost differently: pull requests
             // are one batched query, issues one `acli` apiece.
-            github = github.len(),
+            github = github.iter().filter(|r| !is_texts(r)).count(),
+            texts = github.iter().filter(|r| is_texts(r)).count(),
             jira = jira.len(),
             slack = slack.len(),
             read = polled.sightings.len(),
@@ -315,6 +323,7 @@ impl Poller<'_> {
             .into_iter()
             .filter(|r| self.slack.is_some() || !is_slack(r))
             .filter(|r| self.jira.is_some() || !is_jira(r))
+            .filter(|r| self.texts.is_some() || !is_texts(r))
             .collect()
     }
 
@@ -333,13 +342,14 @@ impl Poller<'_> {
         let mut seen = Vec::new();
 
         let (mut pulls, mut keys) = (Vec::new(), Vec::new());
-        let (mut messages, mut channels) = (Vec::new(), Vec::new());
+        let (mut messages, mut channels, mut texts) = (Vec::new(), Vec::new(), Vec::new());
         for reference in references {
             match reference {
                 Reference::GitHub { .. } => pulls.push(reference.clone()),
                 Reference::JiraIssue { key } => keys.push(key.clone()),
                 Reference::SlackMessage { .. } => messages.push(reference.clone()),
                 Reference::SlackChannel { .. } => channels.push(reference.clone()),
+                Reference::Texts { .. } => texts.push(reference.clone()),
             }
         }
 
@@ -443,7 +453,55 @@ impl Poller<'_> {
         if let Some(slack) = self.slack {
             self.channels(slack, &channels, &mut seen, failures, gone);
         }
+        if let Some(provider) = self.texts {
+            self.texts(provider, &texts, &mut seen, failures, gone);
+        }
         seen
+    }
+
+    /// Each person's texts after the newest message the last reading saw. No
+    /// reading yet is a baseline: where the newest message is now.
+    fn texts(
+        &self,
+        provider: &dyn TextProvider,
+        references: &[Reference],
+        seen: &mut Vec<(Reference, Sighting)>,
+        failures: &mut Vec<String>,
+        gone: &mut Vec<Reference>,
+    ) {
+        let watches = self.store.read();
+        for reference in references {
+            let Reference::Texts { handles, .. } = reference else {
+                continue;
+            };
+            let before = match watches.watches.get(&reference.key()) {
+                Some(Watch {
+                    seen:
+                        Some(Seen {
+                            standing: Standing::Texts { newest, .. },
+                            ..
+                        }),
+                    ..
+                }) => Some(*newest),
+                _ => None,
+            };
+            // A database that was empty reads from its start.
+            let after = before.map(|newest| newest.unwrap_or(0));
+            match provider.read(handles, after) {
+                Ok(status) => seen.push((
+                    reference.clone(),
+                    Sighting::new(
+                        Standing::Texts {
+                            count: 0,
+                            newest: status.newest.or(before.flatten()),
+                            arrived: status.arrived,
+                        },
+                        "",
+                    ),
+                )),
+                Err(error) => unreadable(failures, gone, reference, error),
+            }
+        }
     }
 
     /// Each channel from the newest message its last reading saw. No reading
@@ -687,8 +745,46 @@ mod tests {
         github: ScriptedStatusProvider,
         jira: ScriptedIssues,
         slack: ScriptedMessages,
+        texts: ScriptedTexts,
         clock: FixedClock,
         _serial: std::sync::MutexGuard<'static, ()>,
+    }
+
+    /// One Messages database: every message's sender, by row id.
+    #[derive(Default)]
+    struct ScriptedTexts {
+        from: RefCell<std::collections::BTreeMap<i64, String>>,
+        asked: RefCell<Vec<Option<i64>>>,
+    }
+
+    impl ScriptedTexts {
+        fn text(&self, handle: &str) {
+            let mut from = self.from.borrow_mut();
+            let row = from.keys().last().map_or(1, |last| last + 1);
+            from.insert(row, handle.into());
+        }
+    }
+
+    impl TextProvider for ScriptedTexts {
+        fn read(
+            &self,
+            handles: &[String],
+            after: Option<i64>,
+        ) -> Result<crate::ports::TextStatus, RefError> {
+            self.asked.borrow_mut().push(after);
+            let from = self.from.borrow();
+            Ok(crate::ports::TextStatus {
+                newest: from.keys().last().copied(),
+                arrived: match after {
+                    None => Default::default(),
+                    Some(after) => from
+                        .range(after + 1..)
+                        .filter(|(_, who)| handles.contains(who))
+                        .map(|(row, _)| *row)
+                        .collect(),
+                },
+            })
+        }
     }
 
     impl Harness {
@@ -699,6 +795,7 @@ mod tests {
                 github: ScriptedStatusProvider::new(),
                 jira: ScriptedIssues::default(),
                 slack: ScriptedMessages::default(),
+                texts: ScriptedTexts::default(),
                 clock: FixedClock::at("2026-09-20T12:00:00Z"),
             }
         }
@@ -709,6 +806,7 @@ mod tests {
                 github: &self.github,
                 jira: Some(&self.jira),
                 slack: Some(&self.slack),
+                texts: Some(&self.texts),
                 clock: &self.clock,
                 recall: None,
             }
@@ -907,6 +1005,33 @@ mod tests {
             Some("1789905600.000000"),
             "from when the watch began"
         );
+    }
+
+    #[test]
+    fn a_text_from_them_is_news_a_minute_later_however_quiet_they_were() {
+        let h = Harness::new("texts");
+        let pat = Reference::Texts {
+            handles: vec!["4155550100".into()],
+            name: Some("Pat Doe".into()),
+        };
+        h.texts.text("4155550199");
+        h.watch(&pat);
+        assert!(h.poll().events.is_empty(), "baseline");
+
+        // Half a day of quiet would slow any other watch to half-hourly reads.
+        h.clock.advance(TimeDelta::hours(12));
+        assert!(h.poll().events.is_empty(), "nothing from them");
+        h.texts.text("4155550199");
+        h.texts.text("4155550100");
+        let polled = h.poll();
+        assert_eq!(polled.events.len(), 1);
+        assert_eq!(polled.events[0].axis, Axis::Messages);
+        assert_eq!(
+            (polled.events[0].from.as_str(), polled.events[0].to.as_str()),
+            ("0", "1")
+        );
+        assert_eq!(polled.events[0].detail, None);
+        assert_eq!(*h.texts.asked.borrow(), [None, Some(1), Some(1)]);
     }
 
     #[test]
@@ -1786,6 +1911,7 @@ mod tests {
                     github: &self.h.github,
                     jira: Some(&self.h.jira),
                     slack: Some(&self.slack),
+                    texts: None,
                     clock: &self.h.clock,
                     recall: None,
                 }

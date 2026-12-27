@@ -33,6 +33,46 @@ pub struct Config {
     pub github: GitHub,
     #[serde(default)]
     pub serve: Serve,
+    #[serde(default)]
+    pub texts: Texts,
+}
+
+/// Where this Mac keeps texts and contacts. Defaults to where the Messages
+/// and Contacts apps keep them.
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct Texts {
+    /// The Messages database.
+    #[serde(default)]
+    pub messages: Option<PathBuf>,
+    /// The Contacts directory, which holds a database for each account.
+    #[serde(default)]
+    pub contacts: Option<PathBuf>,
+}
+
+impl Texts {
+    pub fn messages(&self) -> PathBuf {
+        home_path(self.messages.as_deref(), "Library/Messages/chat.db")
+    }
+
+    pub fn contacts(&self) -> PathBuf {
+        home_path(
+            self.contacts.as_deref(),
+            "Library/Application Support/AddressBook",
+        )
+    }
+}
+
+/// `given`, with a leading `~/` meaning home, or `default` under home.
+fn home_path(given: Option<&Path>, default: &str) -> PathBuf {
+    let home = || PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    match given {
+        Some(path) => match path.strip_prefix("~") {
+            Ok(rest) => home().join(rest),
+            Err(_) => path.to_path_buf(),
+        },
+        None => home().join(default),
+    }
 }
 
 /// Keys only the removed Slack reactions read. Dropped before the strict

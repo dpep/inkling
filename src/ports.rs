@@ -30,6 +30,7 @@ pub enum ProviderError {
 const GITHUB_FAILED: &str = "github request failed: ";
 const JIRA_FAILED: &str = "jira request failed: ";
 const SLACK_FAILED: &str = "slack read failed: ";
+const TEXTS_FAILED: &str = "texts read failed: ";
 
 impl ProviderError {
     /// How a failure of the provider that reads `reference` begins, so a
@@ -39,6 +40,7 @@ impl ProviderError {
             Source::GitHub => GITHUB_FAILED,
             Source::Jira => JIRA_FAILED,
             Source::Slack => SLACK_FAILED,
+            Source::Texts => TEXTS_FAILED,
         }
     }
 }
@@ -163,6 +165,23 @@ pub trait MessageProvider {
     fn channel(&self, _channel: &str, _oldest: Option<&str>) -> Result<ChannelStatus, RefError> {
         Err(RefError::Other("channels are not read here".into()))
     }
+}
+
+/// What one read of a person's texts found.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TextStatus {
+    /// The newest message on this Mac, from anyone: where the next read
+    /// starts. `None` only when there are no messages at all.
+    pub newest: Option<i64>,
+    /// Their messages after the place the read started, by row id.
+    pub arrived: std::collections::BTreeSet<i64>,
+}
+
+/// Texts, read from the Messages app's database on this Mac.
+pub trait TextProvider {
+    /// Messages from any of `handles` after row `after`, or with `None` just
+    /// where the newest message is, for a baseline.
+    fn read(&self, handles: &[String], after: Option<i64>) -> Result<TextStatus, RefError>;
 }
 
 /// Where a wait gets its readings.

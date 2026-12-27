@@ -696,6 +696,7 @@ fn run(cli: &Cli, counted: &mut Counted) -> Result<i32, String> {
             let watches = watch_store(&cli.common);
             let github = GitHubOnDemand(&config.github);
             let jira = inkling::adapters::jira_acli::JiraProvider::new();
+            let texts = inkling::adapters::texts_db::TextsDb::new(config.texts.messages());
             // Fails here rather than on the worker, where no one would see it.
             slack_threads(&config, store.path())?;
             let clock = SystemClock;
@@ -707,6 +708,7 @@ fn run(cli: &Cli, counted: &mut Counted) -> Result<i32, String> {
                 github: &github,
                 jira: None,
                 slack: None,
+                texts: Some(&texts),
                 clock: &clock,
                 recall: Some(&recall),
             };
@@ -823,9 +825,9 @@ fn run(cli: &Cli, counted: &mut Counted) -> Result<i32, String> {
                 let known = known(&watches.read());
                 let references;
                 let bridge = slack_claude::from_config(&config).map_err(|e| e.to_string())?;
-                let channel = |handle: &str| slack_channel(handle, &bridge, &store);
+                let named = |handle: &str| named(handle, &config, &bridge, &store);
                 (references, refused) =
-                    watch_targets(targets, "watch", &config.github.hosts, &known, &channel);
+                    watch_targets(targets, "watch", &config.github.hosts, &known, &named);
                 for problem in &refused {
                     println!("{problem}");
                 }
@@ -939,9 +941,9 @@ fn run(cli: &Cli, counted: &mut Counted) -> Result<i32, String> {
 
             let known = known(&watches.read());
             let bridge = slack_claude::from_config(&config).map_err(|e| e.to_string())?;
-            let channel = |handle: &str| slack_channel(handle, &bridge, &store);
+            let named = |handle: &str| named(handle, &config, &bridge, &store);
             let (references, refused) =
-                watch_targets(targets, "unwatch", &config.github.hosts, &known, &channel);
+                watch_targets(targets, "unwatch", &config.github.hosts, &known, &named);
             for problem in &refused {
                 println!("{problem}");
             }
@@ -1352,6 +1354,10 @@ fn wait_targets(
         Reference::SlackChannel { .. } => Some((
             0,
             format!("{reference}: wait takes pull requests and GitHub issues, not channels"),
+        )),
+        Reference::Texts { .. } => Some((
+            0,
+            format!("{reference}: wait takes pull requests and GitHub issues, not texts"),
         )),
         Reference::SlackMessage { .. } => Some((
             1,
@@ -1888,10 +1894,11 @@ fn watch_store(common: &Common) -> inkling::adapters::watches_json::WatchStore {
     )
 }
 
-/// The same targets `wait` takes, plus Jira issues, Slack messages and Slack
-/// channels. A channel is named explicitly — `#name`, its id, or its link —
-/// and `channel` turns that into a reference; a bare word is refused, since a
-/// typo would otherwise cost a bridge call and watch nothing.
+/// The same targets `wait` takes, plus Jira issues, Slack messages, Slack
+/// channels and texts. A channel is named explicitly — `#name`, its id, or its
+/// link — and a person's texts as `text:who`; `named` turns either into a
+/// reference. A bare word is refused, since a typo would otherwise cost a
+/// bridge call and watch nothing.
 ///
 /// Returns what resolved and what didn't, rather than stopping at the first
 /// failure: watching is per-reference, so a typo in one argument must not
@@ -1902,12 +1909,12 @@ fn watch_targets(
     verb: &str,
     hosts: &[String],
     known: &[inkling::domain::model::Reference],
-    channel: &dyn Fn(&str) -> Result<inkling::domain::model::Reference, String>,
+    named: &dyn Fn(&str) -> Result<inkling::domain::model::Reference, String>,
 ) -> (Vec<inkling::domain::model::Reference>, Vec<String>) {
     let mut references = Vec::new();
     let mut refused = Vec::new();
     for target in targets {
-        match watch_target(target, verb, hosts, known, channel) {
+        match watch_target(target, verb, hosts, known, named) {
             Ok(reference) => references.push(reference),
             Err(problem) => refused.push(problem),
         }
@@ -1926,26 +1933,36 @@ fn watch_target(
     verb: &str,
     hosts: &[String],
     known: &[inkling::domain::model::Reference],
-    channel: &dyn Fn(&str) -> Result<inkling::domain::model::Reference, String>,
+    named: &dyn Fn(&str) -> Result<inkling::domain::model::Reference, String>,
 ) -> Result<inkling::domain::model::Reference, String> {
     use inkling::domain::detect::{Target, parse_target};
     use inkling::domain::model::Reference;
 
+    let target = target.trim();
+    if target.starts_with("text:") {
+        // The form inkling prints texts in, taken back as it is: the person's
+        // contact may have changed since.
+        let printed = known.iter().find(|r| {
+            matches!(r, Reference::Texts { .. }) && r.to_string().eq_ignore_ascii_case(target)
+        });
+        return printed.cloned().map_or_else(|| named(target), Ok);
+    }
     // The form inkling prints a named channel in, which `unwatch` takes back.
-    if let Some(name) = target.trim().strip_prefix("slack:#") {
-        return channel(&format!("#{name}"));
+    if let Some(name) = target.strip_prefix("slack:#") {
+        return named(&format!("#{name}"));
     }
     match parse_target(target, hosts)? {
         Target::Channel(handle)
             if handle.starts_with('#') || slack_claude::looks_like_channel_id(&handle) =>
         {
-            channel(&handle)
+            named(&handle)
         }
         Target::Channel(word) => Err(format!(
-            "{word}: {verb} takes pull requests, Jira issues, Slack messages and \
-             Slack channels — a channel is #name, its id, or its link"
+            "{word}: {verb} takes pull requests, Jira issues, Slack messages, \
+             Slack channels and texts — a channel is #name, its id, or its link; \
+             texts are text:name, text:number or text:address"
         )),
-        Target::Reference(Reference::SlackChannel { channel: id, .. }) => channel(&id),
+        Target::Reference(Reference::SlackChannel { channel: id, .. }) => named(&id),
         Target::Reference(reference) => Ok(reference),
         // What isn't watched can't be unwatched, however fully it's named.
         Target::Partial {
@@ -1960,6 +1977,32 @@ fn watch_target(
             repo,
             number,
         } => complete(owner, repo, number, hosts, known),
+    }
+}
+
+/// What a target names rather than spells out: a person's texts by
+/// `text:who`, or a Slack channel by `#name` or id.
+fn named<R: slack_claude::Runner>(
+    handle: &str,
+    config: &Config,
+    slack: &slack_claude::SlackClaude<R>,
+    store: &JsonStore,
+) -> Result<inkling::domain::model::Reference, String> {
+    match handle.strip_prefix("text:") {
+        Some(who) => texts_from(who, config),
+        None => slack_channel(handle, slack, store),
+    }
+}
+
+/// A person's texts, by name from Contacts, or by number or address. Contacts
+/// that can't be read only cost a number its name; a name can't be watched
+/// without them.
+fn texts_from(who: &str, config: &Config) -> Result<inkling::domain::model::Reference, String> {
+    use inkling::domain::texts::{handle_key, texts_from};
+    match inkling::adapters::texts_db::people(&config.texts.contacts()) {
+        Ok(people) => texts_from(who, &people),
+        Err(_) if handle_key(who).is_some() => texts_from(who, &[]),
+        Err(error) => Err(format!("text:{who}: can't read Contacts: {error}")),
     }
 }
 
@@ -2049,6 +2092,9 @@ fn poll(
         github: &GitHubOnDemand(&config.github),
         jira: Some(&inkling::adapters::jira_acli::JiraProvider::new()),
         slack,
+        texts: Some(&inkling::adapters::texts_db::TextsDb::new(
+            config.texts.messages(),
+        )),
         clock,
         recall: Some(recall),
     };
@@ -2152,7 +2198,7 @@ fn standing(standing: Option<&inkling::domain::watch::Standing>) -> String {
             said.join(", ")
         }
         // Since the watch began: the running count, which no line says.
-        Some(Standing::Channel { count, .. }) => {
+        Some(Standing::Channel { count, .. } | Standing::Texts { count, .. }) => {
             format!("{} since watched", counted(*count, MESSAGE))
         }
     }

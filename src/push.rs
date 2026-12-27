@@ -281,7 +281,9 @@ pub fn more(event: &Event) -> Option<String> {
             }),
             _ => None,
         },
-        Reference::JiraIssue { .. } => None,
+        // Read with whatever the session reads texts with; inkling has no
+        // command of its own that prints them.
+        Reference::JiraIssue { .. } | Reference::Texts { .. } => None,
     }
 }
 

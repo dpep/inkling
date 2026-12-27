@@ -1504,6 +1504,46 @@ and a baseline that said `more`) and on #general, which has no messages at
 all. No transition has been seen live — nobody else posts in the test workspace,
 and posting to make one was off limits.
 
+## Texts
+
+Built 2026-12-26, for *tell me when Pat texts.* A person's texts are a stream like a channel,
+answered the same way: no filter, every message from them is news, and only when asked for
+(`inkling watch text:Pat`). The `post-tool` hook never follows one; `wait` refuses one.
+
+- **Who, not where.** The reference is a person, as every handle they text from: phone numbers
+  by their last ten digits, addresses lowercased, sorted (`Reference::Texts`, keyed
+  `text:<handles>`). One person is several Messages handles (SMS and iMessage on one number, an
+  address) and several conversations (one-to-one, each group); a person-shaped watch covers all
+  of them, where a conversation-shaped one would miss the group thread they actually answered in.
+- **Resolved once, at `watch`.** A name goes through the Contacts databases (every account under
+  `AddressBook/Sources`, merged by name): a whole-name match wins, then a unique part-name match;
+  several matches are refused with their names. The handles are stored, so a read never touches
+  Contacts, and a contact edited later doesn't move the watch. The printed form (`text:Pat Doe`)
+  resolves through the watch list for `unwatch`, so a contact renamed since can still be stopped.
+  A number or address is watched as given and named when Contacts knows it.
+- **Read by row, not by time.** The standing is the count, the newest `message.ROWID` on the Mac,
+  and what the last read found after it. A text synced late — the Mac asleep — keeps its sent
+  time but takes the next row, so a cursor by time would skip it. The baseline is the newest row
+  from anyone, so a person who has never texted still has a place to start from.
+- **What they wrote, only.** `is_from_me = 0`, no tapbacks (`associated_message_type`), no group
+  events (`item_type`): a reaction or a rename isn't someone texting you.
+- **Never what it says.** The line is `text:Pat Doe | 2 messages`: the sender is the reference,
+  and the body stays in the database. A text is the least trustworthy input inkling has — anyone
+  with the number can write anything — and the session can read it in one call when it wants to.
+- **Read every minute, whatever the quiet.** Every other watch slows to hourly once it has sat
+  still for a day. That schedule exists to spare GitHub and the bridge; a texts read is a local
+  query of milliseconds, and someone texting after a quiet day is exactly the news. A read
+  shares GitHub's turn in the poll, under its lock, and is logged as `texts=`.
+- **It never finishes or pauses,** as a channel: it lives until its `--ttl`.
+
+**Access.** Both databases need Full Disk Access for the responsible app — the terminal that
+started Claude Code, which the hooks and the server inherit. A read that can't open `chat.db` is a
+failure (retried on the Jira schedule: 30s, doubling to 10 minutes), never "gone": the person
+didn't disappear, the permission did.
+
+**Not built.** A group conversation as such, and anything that reads what a text says. Both wait
+for a use that the person watch doesn't cover.
+
 ## Recall
 
 `inkling recall` searches `recall.db`, a local SQLite index of what readings
@@ -1636,6 +1676,18 @@ How rows get there:
   `rm recall.db*` is the fix for a damaged one, and read errors say so.
 
 ## Not built, and what would change that
+
+- **Watching a filter rather than a thing.** *Anything from Pat, anywhere*, or *anything about
+  project X*: a standing query across sources rather than one reference. Texts are the first
+  watch shaped like a person, and a channel the first shaped like a stream; a filter is the next
+  step past both, and it is where a guess about what counts as news stops being the reader's own.
+  What would change this: a person watch or a channel watch that keeps being paired with the same
+  manual search.
+- **Treating every upstream's text as untrusted, explicitly.** A push already carries facts, not
+  bodies — who, how many, from → to — so a comment, a reply or a text can't speak in the
+  session's turn. Titles are the exception: a PR or Jira title is written by whoever opened it
+  and travels in `events`. What would change this: a source whose titles anyone can write, or
+  a push that needs to carry more than a count.
 
 - **Muting a bot's comments.** Every bot pushes, labelled `(bot)`. A bot that
   deletes and reposts instead of editing — some coverage reporters do —
