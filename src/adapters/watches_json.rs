@@ -1238,6 +1238,15 @@ fn parse(raw: &str) -> Result<Watches, Unparsed> {
     Ok(watches)
 }
 
+/// The file to write, once it is known to read back: `load` sets aside a
+/// file it can't read, and every watch in it with the file.
+fn encode<T: Serialize + serde::de::DeserializeOwned>(value: &T) -> Result<String, StoreError> {
+    let json = serde_json::to_string_pretty(value).map_err(|e| StoreError::Write(e.to_string()))?;
+    serde_json::from_str::<T>(&json)
+        .map_err(|e| StoreError::Write(format!("it would not read back: {e}")))?;
+    Ok(json)
+}
+
 /// One watch of the same thing from two: every reader and receipt, the later
 /// deadline and reading, and the reference that knows a name.
 fn merge(into: &mut Watch, other: Watch) {
@@ -1416,8 +1425,7 @@ impl WatchStore {
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| StoreError::Write(e.to_string()))?;
         }
-        let json =
-            serde_json::to_string_pretty(watches).map_err(|e| StoreError::Write(e.to_string()))?;
+        let json = encode(watches)?;
 
         // Owner-only from the moment it exists: this file carries session
         // tokens. `mode` covers the file this call creates; `set_permissions`
@@ -2436,6 +2444,25 @@ mod tests {
         std::fs::write(&path, r#"{"version": 99}"#).unwrap();
         let store = WatchStore::new(&path);
         assert!(store.update(now(), |_| ()).is_err());
+    }
+
+    #[test]
+    fn a_file_that_would_not_read_back_is_not_written() {
+        // Serde writes number keys as strings, and a tagged enum can't read
+        // them back as numbers.
+        #[derive(Serialize, Deserialize)]
+        #[serde(tag = "kind")]
+        enum Tagged {
+            Rows { by_row: BTreeMap<i64, String> },
+        }
+        let unreadable = Tagged::Rows {
+            by_row: [(1, "Pat Doe".into())].into(),
+        };
+        assert!(
+            matches!(encode(&unreadable), Err(StoreError::Write(_))),
+            "refused"
+        );
+        assert!(encode(&Watches::default()).is_ok());
     }
 
     /// Asserts `value` is written as `json` and read back whole.
