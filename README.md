@@ -280,17 +280,22 @@ sat still for a day.
 On a Mac, texts from one person, iMessage and SMS, in any conversation: `text:Pat` (a contact, by
 any part of their name), `text:+14155550100` or `text:pat@example.com`. A name takes every
 number and address the contact has; a name that matches more than one contact is refused with
-the matches, so give more of it. The watch is shown as it was asked for, with what Contacts adds:
-`text:Pat Doe (+14155550100)` for a name, `text:+14155550100 (Pat Doe)` for a number, named when
-one contact has it. `unwatch` takes either back, or just `text:Pat Doe`.
+the matches, so give more of it.
 
-The news is how many, never what they said: `text:Pat Doe (+14155550100) | 2 messages`. Read them however the
-session reads texts. Tapbacks and your own messages don't count. Texts are read from the Messages
-app's database every minute, which costs nothing, so a text is news within about a minute however
-long they've been quiet. Like a channel, a texts watch never finishes: give it a longer `--ttl`.
+The watch is shown as it was asked for, with what Contacts adds. A name gets its phone numbers,
+`text:Pat Doe (+14155550100)`; its addresses are watched but not shown. A number or address gets
+the name when exactly one contact has it, `text:+14155550100 (Pat Doe)`. Numbers match on their
+last ten digits, so a name's numbers are shown as US `+1` numbers. `unwatch` takes the printed
+form back, or just `text:Pat Doe`.
+
+The news is how many, never what they said: `text:Pat Doe (+14155550100) | 2 messages`. Read
+them however the session reads texts. Tapbacks and your own messages don't count. Texts are read
+from the Messages app's database every minute, which costs nothing, so a text is news within
+about a minute however long they've been quiet. Like a channel, a texts watch never finishes:
+give it a longer `--ttl`.
 
 Inkling reads `~/Library/Messages/chat.db` and the Contacts databases, read-only, which needs Full
-Disk Access for the app inkling runs under: your terminal, usually. Without it, `watch` says it
+Disk Access for the app inkling runs under, usually your terminal. Without it, `watch` says it
 could not read them.
 
 ### Everyone in their own lane
@@ -533,7 +538,7 @@ token_command = "gh auth token"   # or token_env = "GITHUB_TOKEN"
 # max_lifetime = "24h"  # how long one process runs before a fresh one takes over
 ```
 
-Texts need no config either. Their databases can be moved, for testing:
+Texts need no config. Their databases can be moved, for testing:
 
 ```toml
 [texts]
