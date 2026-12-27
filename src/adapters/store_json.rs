@@ -39,18 +39,6 @@ impl JsonStore {
         Self { path: path.into() }
     }
 
-    /// `$XDG_STATE_HOME/inkling/state.json`, or the platform equivalent.
-    pub fn default_path() -> PathBuf {
-        let base = std::env::var_os("XDG_STATE_HOME")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state"))
-            })
-            .unwrap_or_else(std::env::temp_dir);
-        base.join("inkling").join("state.json")
-    }
-
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -295,11 +283,5 @@ mod tests {
             std::fs::read_to_string(dir.file()).unwrap(),
             r#"{"version": 999}"#
         );
-    }
-
-    #[test]
-    fn the_default_path_lives_under_the_state_directory() {
-        let path = JsonStore::default_path();
-        assert!(path.ends_with("inkling/state.json"), "{path:?}");
     }
 }

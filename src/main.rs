@@ -469,7 +469,7 @@ fn log_directory(common: &Common) -> Option<PathBuf> {
     match common.log_dir.as_deref() {
         Some("off") => None,
         Some(dir) => Some(PathBuf::from(dir)),
-        None => Some(obs::default_log_directory()),
+        None => Some(inkling::default_state_dir().join("logs")),
     }
 }
 
@@ -634,7 +634,7 @@ fn run(cli: &Cli, counted: &mut Counted) -> Result<i32, String> {
         cli.common
             .state
             .clone()
-            .unwrap_or_else(JsonStore::default_path),
+            .unwrap_or_else(|| inkling::default_state_dir().join("state.json")),
     );
 
     match &cli.command {
@@ -1501,7 +1501,7 @@ fn serve_dir(common: &Common) -> PathBuf {
         .path()
         .parent()
         .map(std::path::Path::to_path_buf)
-        .unwrap_or_else(inkling::serve::Config::default_dir)
+        .unwrap_or_else(inkling::default_state_dir)
 }
 
 /// Wake the running server, or start one if there is now a reason for one.
@@ -1893,7 +1893,7 @@ fn watch_store(common: &Common) -> inkling::adapters::watches_json::WatchStore {
         common
             .watches
             .clone()
-            .unwrap_or_else(inkling::adapters::watches_json::WatchStore::default_path),
+            .unwrap_or_else(|| inkling::default_state_dir().join("watches.json")),
     )
 }
 
@@ -2747,7 +2747,7 @@ mod tests {
         assert_eq!(shown(&["inkling", "config", "--log-dir", "off"]), "off");
         assert_eq!(
             shown(&["inkling", "config"]),
-            super::tildify(&inkling::obs::default_log_directory())
+            super::tildify(&inkling::default_state_dir().join("logs"))
         );
     }
 
