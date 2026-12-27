@@ -52,8 +52,9 @@ pub fn merged(found: impl IntoIterator<Item = Person>) -> Vec<Person> {
     people
 }
 
-/// The texts watch `who` names: a phone number or email address as given,
-/// and shown as given, or a contact by name. A name is matched
+/// The texts watch `who` names: a phone number or email address, shown as
+/// given and with the name of the one contact who has it, or a contact by
+/// name. A name is matched
 /// whole first, then as part of one name; more than one person matching is
 /// refused, so a watch is never on someone other than who was meant.
 pub fn texts_from(who: &str, people: &[Person]) -> Result<Reference, String> {
@@ -62,9 +63,17 @@ pub fn texts_from(who: &str, people: &[Person]) -> Result<Reference, String> {
         return Err("text: needs a name, phone number or email address".into());
     }
     if let Some(handle) = handle_key(who) {
+        let owners: Vec<&Person> = people
+            .iter()
+            .filter(|p| p.handles.contains(&handle))
+            .collect();
         return Ok(Reference::Texts {
             handles: vec![handle],
-            name: None,
+            name: match owners.as_slice() {
+                [owner] => Some(owner.name.clone()),
+                _ => None,
+            },
+            asked: Some(who.to_string()),
         });
     }
     let lower = who.to_lowercase();
@@ -88,6 +97,7 @@ pub fn texts_from(who: &str, people: &[Person]) -> Result<Reference, String> {
         [person] => Ok(Reference::Texts {
             handles: person.handles.clone(),
             name: Some(person.name.clone()),
+            asked: None,
         }),
         several => {
             let names: Vec<&str> = several.iter().take(5).map(|p| p.name.as_str()).collect();
@@ -142,6 +152,7 @@ mod tests {
             Ok(Reference::Texts {
                 handles: vec!["4155550122".into()],
                 name: Some("Sam Poe".into()),
+                asked: None,
             })
         );
     }
@@ -149,7 +160,10 @@ mod tests {
     #[test]
     fn a_whole_name_wins_over_names_that_contain_it() {
         let reference = texts_from("pat doe", &people()).unwrap();
-        assert_eq!(reference.to_string(), "text:Pat Doe");
+        assert_eq!(
+            reference.to_string(),
+            "text:Pat Doe (+14155550100, pat@example.com)"
+        );
     }
 
     #[test]
@@ -159,9 +173,17 @@ mod tests {
     }
 
     #[test]
-    fn a_number_is_watched_and_shown_as_given_even_when_contacts_knows_it() {
-        let known = texts_from("(415) 555-0100", &people()).unwrap();
-        assert_eq!(known.to_string(), "text:4155550100");
+    fn a_number_is_shown_as_given_and_named_by_the_one_contact_who_has_it() {
+        let known = texts_from("+14155550100", &people()).unwrap();
+        assert_eq!(known.to_string(), "text:+14155550100 (Pat Doe)");
+        let stranger = texts_from("+12125550199", &people()).unwrap();
+        assert_eq!(stranger.to_string(), "text:+12125550199");
+        let shared = [
+            person("Pat Doe", &["4155550100"]),
+            person("Sam Poe", &["4155550100"]),
+        ];
+        let either = texts_from("4155550100", &shared).unwrap();
+        assert_eq!(either.to_string(), "text:4155550100");
     }
 
     #[test]

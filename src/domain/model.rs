@@ -58,10 +58,13 @@ pub enum Reference {
     /// Texts from one person, in any conversation: iMessage and SMS, as the
     /// Messages app on this Mac has them. `handles` are their phone numbers'
     /// last ten digits and lowercased email addresses, sorted; `name` is
-    /// display only, from Contacts.
+    /// display only, from Contacts. `asked` is a number or address as the
+    /// watch was asked for, shown first so the news reads back what was asked.
     Texts {
         handles: Vec<String>,
         name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        asked: Option<String>,
     },
 }
 
@@ -182,11 +185,36 @@ impl fmt::Display for Reference {
             } => write!(f, "slack:#{name}"),
             Reference::SlackChannel { channel, .. } => write!(f, "slack:{channel}"),
             Reference::Texts {
-                name: Some(name), ..
-            } => write!(f, "text:{name}"),
-            Reference::Texts { handles, .. } => write!(f, "text:{}", handles.join(",")),
+                asked: Some(asked),
+                name: Some(name),
+                ..
+            } => write!(f, "text:{asked} ({name})"),
+            Reference::Texts {
+                asked: Some(asked), ..
+            } => write!(f, "text:{asked}"),
+            Reference::Texts {
+                name: Some(name),
+                handles,
+                ..
+            } => write!(f, "text:{name} ({})", shown(handles).join(", ")),
+            Reference::Texts { handles, .. } => write!(f, "text:{}", shown(handles).join(",")),
         }
     }
+}
+
+/// Handles as Messages writes them, so a reader can look a text up by what
+/// the line says. A number is kept as its last ten digits, so it is
+/// shown as a US one.
+fn shown(handles: &[String]) -> Vec<String> {
+    handles
+        .iter()
+        .map(
+            |h| match h.len() == 10 && h.bytes().all(|b| b.is_ascii_digit()) {
+                true => format!("+1{h}"),
+                false => h.clone(),
+            },
+        )
+        .collect()
 }
 
 /// How far along the lifecycle something is.
@@ -324,12 +352,27 @@ mod tests {
 
     #[test]
     fn texts_are_one_watch_by_handles_and_shown_by_name() {
-        let texts = |name: Option<&str>| Reference::Texts {
+        let texts = |name: Option<&str>, asked: Option<&str>| Reference::Texts {
             handles: vec!["4155550100".into(), "pat@example.com".into()],
             name: name.map(Into::into),
+            asked: asked.map(Into::into),
         };
-        assert_eq!(texts(Some("Pat Doe")).to_string(), "text:Pat Doe");
-        assert_eq!(texts(None).to_string(), "text:4155550100,pat@example.com");
-        assert!(texts(Some("Pat Doe")).same(&texts(None)));
+        assert_eq!(
+            texts(Some("Pat Doe"), None).to_string(),
+            "text:Pat Doe (+14155550100, pat@example.com)"
+        );
+        assert_eq!(
+            texts(None, None).to_string(),
+            "text:+14155550100,pat@example.com"
+        );
+        assert_eq!(
+            texts(Some("Pat Doe"), Some("+14155550100")).to_string(),
+            "text:+14155550100 (Pat Doe)"
+        );
+        assert_eq!(
+            texts(None, Some("+14155550100")).to_string(),
+            "text:+14155550100"
+        );
+        assert!(texts(Some("Pat Doe"), None).same(&texts(None, Some("+14155550100"))));
     }
 }
