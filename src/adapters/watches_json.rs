@@ -17,8 +17,8 @@ use crate::adapters::session_socket::SessionAddress;
 use crate::domain::detect::{Named, Pushed};
 use crate::domain::model::{Reference, Source};
 use crate::domain::watch::{
-    Acted, Axis, Event, Head, Reacted, Receipt, Receipts, Sighting, Span, Standing, Transition,
-    reading, replied,
+    Acted, Axis, End, Event, Head, Reacted, Receipt, Receipts, Sighting, Span, Standing,
+    Transition, reading, replied,
 };
 use crate::ports::StoreError;
 use chrono::{DateTime, TimeDelta, Utc};
@@ -890,7 +890,7 @@ impl Watches {
             };
             self.last_seq += 1;
             tracing::info!(reference = %reference, seq = self.last_seq, "watch gone");
-            let ended = Transition::new(Axis::of(&watch.reference), "watched", "gone");
+            let ended = Transition::ended(&watch.reference, End::Gone);
             let (title, issue) = watch
                 .seen
                 .map(|seen| (seen.title, seen.issue))
@@ -1122,7 +1122,7 @@ impl Watches {
                 continue;
             }
             self.last_seq += 1;
-            let ended = Transition::new(Axis::of(&watch.reference), "watched", "expired");
+            let ended = Transition::ended(&watch.reference, End::Expired);
             self.events.push(Event {
                 audience: watch.owners,
                 ..Event::new(self.last_seq, watch.deadline, watch.reference, ended)
