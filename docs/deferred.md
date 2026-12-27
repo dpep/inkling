@@ -35,6 +35,12 @@ been read on this one too since 2026-12-16, while testing Inkling on itself.
 counts on each `polled watches`) show no use on any machine that runs Inkling,
 in two looks a month apart. Logs are kept 30 days, so the two cover both months.
 
+**Look one, 2026-12-27, this machine:** no `slack=` reads in 23 days; every Jira read was a
+sandbox self-test. The other machine is unread: `inkling logs -g "polled watches"` there, counting
+`slack=` and `jira=` above zero, settles it. **Look two: late January 2027**, on both machines.
+`slack:dms` and `slack:mentions` (#60) are the first Slack features to judge then, being the
+newest and least used.
+
 ## Tuning how often a watch is read
 
 **Placeholder, 2026-09-20.** A watch is read at 1/24 of how long it has been
@@ -163,6 +169,11 @@ the session's own words.
 
 **Revisit when** a recall that should have found something didn't, because the
 words were only in something the session read.
+
+**Keep recall itself while** it is asked a handful of times a week across machines. On
+2026-12-27 it had been run twice in eleven days on this one, against about 2.9k lines and an
+index written on every Bash call. Judge it at the late-January look with Slack and Jira: below
+the bar there, it is the next pruning candidate; the rest of its spec stays frozen until then.
 
 ## Quadratic re-lexing in `detect::run`
 
