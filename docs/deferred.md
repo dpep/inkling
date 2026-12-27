@@ -106,13 +106,6 @@ Mechanism if revisited: `--input-format stream-json` with
 **Revisit when** many Slack watches are live at once, so a poll makes several
 bridge calls and 15s each starts to matter.
 
-## Writing the MCP config to a file instead of argv
-
-**Open, small.** `[slack.mcp]` headers are expanded and passed via
-`--mcp-config <json>`, so a token-bearing header is visible in `ps` while the
-subprocess runs. `--mcp-config` also accepts a path, so a 0600 temp file
-closes it. Worth doing before anyone points a real credential at it.
-
 ## Driving Slack from the calling Claude session
 
 **Open, unresolved.** Instead of spawning a `claude -p` subprocess for each
