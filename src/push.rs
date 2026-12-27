@@ -28,7 +28,7 @@ use crate::adapters::session_socket::{DeliverError, SessionAddress, Written};
 use crate::adapters::watches_json::{WatchStore, Watches};
 use crate::domain::model::{Reference, State};
 use crate::domain::wait::CheckState;
-use crate::domain::watch::{Axis, Event, addressed, listed};
+use crate::domain::watch::{Axis, End, Event, addressed, listed};
 use crate::ports::{Clock, StoreError};
 use crate::serve::{Beat, Pulse, Ticked, Work};
 use chrono::{DateTime, TimeDelta, Utc};
@@ -244,7 +244,7 @@ pub fn tally(count: u64, noun: Noun, partial: bool, from: &[&str], tags: &[&str]
 /// something accumulated, and the next step is reading it, which the push
 /// never carries. Slack's is the MCP tool call an agent would make.
 pub fn more(event: &Event) -> Option<String> {
-    if event.to == "expired" {
+    if event.ended() == Some(End::Expired) {
         // What `watch` takes back: a person's printed form, with its numbers,
         // isn't.
         let target = match &event.reference {
@@ -1050,6 +1050,24 @@ mod tests {
             )),
             "4 comments from 1 person and 3 bots"
         );
+    }
+
+    #[test]
+    fn only_a_watch_that_expired_is_offered_again() {
+        let jira = Reference::JiraIssue { key: "AI-1".into() };
+        let expired = Event::new(
+            1,
+            now(),
+            jira.clone(),
+            Transition::ended(&jira, End::Expired),
+        );
+        assert_eq!(
+            more(&expired).as_deref(),
+            Some("inkling watch 'AI-1' --ttl 7d")
+        );
+        // A workflow may name a status anything.
+        let status = on(jira, event(Axis::Status, "Open", "expired", ""));
+        assert_eq!(more(&status), None);
     }
 
     #[test]
