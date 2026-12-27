@@ -160,10 +160,7 @@ mod tests {
     #[test]
     fn a_whole_name_wins_over_names_that_contain_it() {
         let reference = texts_from("pat doe", &people()).unwrap();
-        assert_eq!(
-            reference.to_string(),
-            "text:Pat Doe (+14155550100, pat@example.com)"
-        );
+        assert_eq!(reference.to_string(), "text:Pat Doe (+14155550100)");
     }
 
     #[test]

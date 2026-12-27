@@ -192,11 +192,20 @@ impl fmt::Display for Reference {
             Reference::Texts {
                 asked: Some(asked), ..
             } => write!(f, "text:{asked}"),
+            // A person's numbers, not their addresses: a number is what
+            // someone texts from.
             Reference::Texts {
                 name: Some(name),
                 handles,
                 ..
-            } => write!(f, "text:{name} ({})", shown(handles).join(", ")),
+            } => match shown(handles)
+                .into_iter()
+                .filter(|h| !h.contains('@'))
+                .collect::<Vec<_>>()
+            {
+                numbers if numbers.is_empty() => write!(f, "text:{name}"),
+                numbers => write!(f, "text:{name} ({})", numbers.join(", ")),
+            },
             Reference::Texts { handles, .. } => write!(f, "text:{}", shown(handles).join(",")),
         }
     }
@@ -359,7 +368,7 @@ mod tests {
         };
         assert_eq!(
             texts(Some("Pat Doe"), None).to_string(),
-            "text:Pat Doe (+14155550100, pat@example.com)"
+            "text:Pat Doe (+14155550100)"
         );
         assert_eq!(
             texts(None, None).to_string(),
@@ -373,6 +382,12 @@ mod tests {
             texts(None, Some("+14155550100")).to_string(),
             "text:+14155550100"
         );
+        let by_address = Reference::Texts {
+            handles: vec!["pat@example.com".into()],
+            name: Some("Pat Doe".into()),
+            asked: None,
+        };
+        assert_eq!(by_address.to_string(), "text:Pat Doe");
         assert!(texts(Some("Pat Doe"), None).same(&texts(None, Some("+14155550100"))));
     }
 }
