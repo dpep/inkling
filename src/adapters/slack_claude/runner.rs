@@ -7,6 +7,7 @@
 //! the promise a capability rather than an instruction.
 
 use std::io;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
@@ -90,7 +91,13 @@ impl ClaudeRunner {
     /// `--tools ""` drops every built-in tool definition — the bridge needs
     /// none of them, and their descriptions are large. Not `--bare`, which
     /// looks apt but breaks Anthropic auth.
-    fn args(&self, prompt: &str, allowed_tools: &[&str], attempt: usize) -> Vec<String> {
+    fn args(
+        &self,
+        prompt: &str,
+        allowed_tools: &[&str],
+        attempt: usize,
+        mcp: Option<&Path>,
+    ) -> Vec<String> {
         // The marker goes in the *system* prompt, not the user prompt.
         // Caching is prefix-based and tool definitions sit after the system
         // prompt but before the user message — appending to the latter would
@@ -116,15 +123,45 @@ impl ClaudeRunner {
             args.push("--model".into());
             args.push(model.clone());
         }
-        if let Some(config) = &self.mcp_config {
+        if let Some(path) = mcp {
             // Both flags or neither: --mcp-config alone would *add* to the
             // ambient configuration rather than replace it, which is the
             // opposite of the point.
             args.push("--mcp-config".into());
-            args.push(config.clone());
+            args.push(path.display().to_string());
             args.push("--strict-mcp-config".into());
         }
         args
+    }
+}
+
+/// The MCP config for one call, in a file only its owner can read, removed
+/// when the call is done. As an argument it would carry the server's headers,
+/// credentials included, where any process can list them (`ps`).
+struct McpFile(PathBuf);
+
+impl McpFile {
+    fn write(config: &str) -> io::Result<Self> {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        static CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path =
+            std::env::temp_dir().join(format!("inkling-mcp-{}-{n}.json", std::process::id()));
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)?;
+        let written = Self(path);
+        file.write_all(config.as_bytes())?;
+        Ok(written)
+    }
+}
+
+impl Drop for McpFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
     }
 }
 
@@ -134,10 +171,16 @@ impl ClaudeRunner {
 pub const BRIDGE_ENV: &str = "INKLING_BRIDGE";
 
 impl ClaudeRunner {
-    fn command(&self, prompt: &str, allowed_tools: &[&str], attempt: usize) -> Command {
+    fn command(
+        &self,
+        prompt: &str,
+        allowed_tools: &[&str],
+        attempt: usize,
+        mcp: Option<&Path>,
+    ) -> Command {
         let mut command = Command::new(&self.command);
         command
-            .args(self.args(prompt, allowed_tools, attempt))
+            .args(self.args(prompt, allowed_tools, attempt, mcp))
             .env(BRIDGE_ENV, "1");
         command
     }
@@ -153,10 +196,25 @@ impl Runner for ClaudeRunner {
         if (self.stopping)() {
             return Err(RunnerError::Stopping);
         }
+        let spawn = |source| RunnerError::Spawn {
+            command: self.command.clone(),
+            source,
+        };
+        let mcp = self
+            .mcp_config
+            .as_deref()
+            .map(McpFile::write)
+            .transpose()
+            .map_err(spawn)?;
         // Bounded: a watch read happens on the resident server's tick, which
         // a hung `claude` would otherwise stop for good.
         let output = crate::subprocess::output_within(
-            &mut self.command(prompt, allowed_tools, attempt),
+            &mut self.command(
+                prompt,
+                allowed_tools,
+                attempt,
+                mcp.as_ref().map(|f| f.0.as_path()),
+            ),
             self.timeout,
         )
         .map_err(|source| match source.kind() {
@@ -224,7 +282,7 @@ mod tests {
     fn the_invocation_drops_the_default_prompt_and_tools() {
         // These three flags are the whole cost optimization; a regression here
         // is a 6x price increase that nothing else would catch.
-        let args = ClaudeRunner::default().args("do the thing", &["some_tool"], 0);
+        let args = ClaudeRunner::default().args("do the thing", &["some_tool"], 0, None);
         let pairs: Vec<_> = args.windows(2).map(|w| (&w[0], &w[1])).collect();
 
         assert!(pairs.contains(&(&"--tools".to_string(), &String::new())));
@@ -241,21 +299,37 @@ mod tests {
             mcp_config: Some(r#"{"mcpServers":{}}"#.into()),
             ..ClaudeRunner::default()
         };
-        let args = runner.args("x", &["t"], 0);
+        let file = McpFile::write(runner.mcp_config.as_deref().unwrap()).unwrap();
+        let args = runner.args("x", &["t"], 0, Some(&file.0));
         assert!(args.iter().any(|a| a == "--mcp-config"));
         assert!(args.iter().any(|a| a == "--strict-mcp-config"));
     }
 
     #[test]
+    fn an_mcp_config_is_passed_as_a_private_file_never_as_an_argument() {
+        use std::os::unix::fs::PermissionsExt;
+        let secret = r#"{"mcpServers":{"slack":{"headers":{"Authorization":"Bearer xoxp-1"}}}}"#;
+        let file = McpFile::write(secret).unwrap();
+        let path = file.0.clone();
+        let args = ClaudeRunner::default().args("x", &["t"], 0, Some(&path));
+        assert!(!args.iter().any(|a| a.contains("xoxp")), "{args:?}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), secret);
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        drop(file);
+        assert!(!path.exists(), "removed once the call is done");
+    }
+
+    #[test]
     fn without_an_mcp_config_neither_flag_appears() {
-        let args = ClaudeRunner::default().args("x", &["t"], 0);
+        let args = ClaudeRunner::default().args("x", &["t"], 0, None);
         assert!(!args.iter().any(|a| a.starts_with("--mcp-config")));
         assert!(!args.iter().any(|a| a == "--strict-mcp-config"));
     }
 
     #[test]
     fn only_the_named_tools_are_allowed() {
-        let args = ClaudeRunner::default().args("x", &["a", "b"], 0);
+        let args = ClaudeRunner::default().args("x", &["a", "b"], 0, None);
         let allowed = args.iter().position(|a| a == "--allowedTools").unwrap();
         assert_eq!(&args[allowed + 1..allowed + 3], ["a", "b"]);
     }
@@ -266,8 +340,8 @@ mod tests {
         // a bad list poisons every attempt in a run. Varying the system
         // prompt — which precedes the tools — forces a fresh handshake.
         let runner = ClaudeRunner::default();
-        let first = runner.args("x", &["t"], 0);
-        let second = runner.args("x", &["t"], 1);
+        let first = runner.args("x", &["t"], 0, None);
+        let second = runner.args("x", &["t"], 1, None);
 
         assert!(first.iter().any(|a| a == SYSTEM_PROMPT));
         assert!(!second.iter().any(|a| a == SYSTEM_PROMPT));
@@ -290,7 +364,7 @@ mod tests {
     fn the_child_is_told_it_is_the_bridge() {
         // Its hooks are the user's, inkling's included; without this every
         // bridge call would subscribe a throwaway session.
-        let command = ClaudeRunner::default().command("x", &["t"], 0);
+        let command = ClaudeRunner::default().command("x", &["t"], 0, None);
         let marked = command
             .get_envs()
             .any(|(key, value)| key == BRIDGE_ENV && value.is_some());

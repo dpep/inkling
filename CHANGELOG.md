@@ -17,6 +17,11 @@ alone and says so. Update every copy of `inkling` on the machine.
   whose news names who wrote. The message itself is never pushed. Needs Full Disk Access for your
   terminal.
 
+### Fixed
+
+- **`[slack.mcp]` headers stay off the command line:** the MCP config, credentials included,
+  reaches `claude` as an owner-only file removed after each call, not as an argument `ps` can see.
+
 ## 0.7.1 — 2026-12-17
 
 ### Changed
