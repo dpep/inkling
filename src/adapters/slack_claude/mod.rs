@@ -152,7 +152,7 @@ impl<R: Runner> SlackClaude<R> {
         prompt: &str,
         tools: &[&str],
         interpret: impl Fn(&str) -> Result<T, Retry>,
-    ) -> Result<T, String> {
+    ) -> Result<T, ActivityError> {
         let mut last = String::from("no attempt made");
         for attempt in 0..ATTEMPTS {
             if attempt > 0 && !self.retry_delay.is_zero() {
@@ -173,7 +173,7 @@ impl<R: Runner> SlackClaude<R> {
                     Err(Retry::Again(error)) => last = error,
                 },
                 Err(error @ (RunnerError::TimedOut { .. } | RunnerError::Stopping)) => {
-                    return Err(error.to_string());
+                    return Err(ActivityError::Failed(error.to_string()));
                 }
                 Err(error) => last = error.to_string(),
             }
@@ -181,20 +181,21 @@ impl<R: Runner> SlackClaude<R> {
                 tracing::debug!(attempt = attempt + 1, error = %last, "bridge call failed, retrying");
             }
         }
-        Err(format!("after {ATTEMPTS} attempts: {last}"))
+        Err(ActivityError::Failed(format!(
+            "after {ATTEMPTS} attempts: {last}"
+        )))
     }
 }
 
 /// Slack's codes for a thread that isn't there to read. They arrive through
 /// the bridge intact, so they are matched, not guessed at.
 const GONE: [&str; 3] = ["thread_not_found", "message_not_found", "channel_not_found"];
-const GONE_MARK: &str = "gone";
 
 /// A reply that didn't parse: Slack saying the thing is gone, or a model to
 /// ask again. Only then — a good read can carry a code in a display name.
 fn unparsed(raw: &str, error: String) -> Retry {
     match GONE.iter().any(|code| raw.contains(code)) {
-        true => Retry::Fatal(format!("{GONE_MARK}: {}", raw.trim())),
+        true => Retry::Fatal(ActivityError::Gone(format!("gone: {}", raw.trim()))),
         false => Retry::Again(error),
     }
 }
@@ -207,10 +208,18 @@ pub enum ActivityError {
     Failed(String),
 }
 
+impl ActivityError {
+    fn into_message(self) -> String {
+        match self {
+            ActivityError::Gone(why) | ActivityError::Failed(why) => why,
+        }
+    }
+}
+
 /// Whether a bad reply is worth another try.
 enum Retry {
     Again(String),
-    Fatal(String),
+    Fatal(ActivityError),
 }
 
 impl<R: Runner> SlackClaude<R> {
@@ -246,12 +255,14 @@ impl<R: Runner> SlackClaude<R> {
             .attempt(&prompt, &[self.tools.search_channels.as_str()], |raw| {
                 match parse_channel_id(raw) {
                     // A clean "no such channel" is an answer, not a hiccup.
-                    Ok(None) => Err(Retry::Fatal(format!("no channel named #{name}"))),
+                    Ok(None) => Err(Retry::Fatal(ActivityError::Failed(format!(
+                        "no channel named #{name}"
+                    )))),
                     Ok(Some(id)) => Ok(id),
                     Err(error) => Err(Retry::Again(error)),
                 }
             })
-            .map_err(SourceError::Read)?;
+            .map_err(|e| SourceError::Read(e.into_message()))?;
         self.channel_ids
             .borrow_mut()
             .insert(name.to_string(), id.clone());
@@ -284,7 +295,7 @@ impl<R: Runner> SlackClaude<R> {
                 Err(error) => Err(Retry::Again(error)),
             }
         })
-        .map_err(SourceError::Read)
+        .map_err(|e| SourceError::Read(e.into_message()))
     }
 
     /// Who wrote each message of a thread and of the channel after `wanted`,
@@ -357,16 +368,12 @@ impl<R: Runner> SlackClaude<R> {
                     Err(Retry::Again("the read found no thread".into()))
                 }
                 Ok(read) if !read.thread.iter().any(|e| e.ts == wanted) => Err(Retry::Fatal(
-                    format!("{GONE_MARK}: the read left out {wanted}"),
+                    ActivityError::Gone(format!("gone: the read left out {wanted}")),
                 )),
                 Ok(read) => Ok(read),
                 Err(error) => Err(unparsed(raw, error)),
             },
         )
-        .map_err(|error| match error.starts_with(GONE_MARK) {
-            true => ActivityError::Gone(error),
-            false => ActivityError::Failed(error),
-        })
     }
 
     /// Who wrote each DM and group DM to `me`, or each message that
@@ -417,10 +424,6 @@ impl<R: Runner> SlackClaude<R> {
                 })
                 .map_err(|error| unparsed(raw, error))
         })
-        .map_err(|error| match error.starts_with(GONE_MARK) {
-            true => ActivityError::Gone(error),
-            false => ActivityError::Failed(error),
-        })
     }
 
     /// Who wrote each top-level message of a channel after `oldest`
@@ -463,10 +466,6 @@ impl<R: Runner> SlackClaude<R> {
                     read
                 })
                 .map_err(|error| unparsed(raw, error))
-        })
-        .map_err(|error| match error.starts_with(GONE_MARK) {
-            true => ActivityError::Gone(error),
-            false => ActivityError::Failed(error),
         })
     }
 }
