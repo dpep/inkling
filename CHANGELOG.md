@@ -7,9 +7,10 @@ alone and says so. Update every copy of `inkling` on the machine.
 
 ### New
 
-- **Texts** (macOS): `inkling watch text:Pat` pushes `text:Pat Doe (+14155550100) | 1 message` within about a
-  minute of Pat texting, in any conversation, iMessage or SMS. Name a contact or give a number or
-  address. The message itself is never pushed. Needs Full Disk Access for your terminal.
+- **Texts** (macOS): `inkling watch text:Pat` pushes `text:Pat Doe (+14155550100) | 1 message`
+  within about a minute of Pat texting, in any conversation, iMessage or SMS. Name a contact or
+  give a number or address. The message itself is never pushed. Needs Full Disk Access for your
+  terminal.
 
 ## 0.7.1 — 2026-12-17
 

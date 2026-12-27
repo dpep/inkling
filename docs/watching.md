@@ -1518,28 +1518,29 @@ answered the same way: no filter, every message from them is news, and only when
 - **Resolved once, at `watch`.** A name goes through the Contacts databases (every account under
   `AddressBook/Sources`, merged by name): a whole-name match wins, then a unique part-name match;
   several matches are refused with their names. The handles are stored, so a read never touches
-  Contacts, and a contact edited later doesn't move the watch. The printed form, or just its
-  name, resolves through the watch list for `unwatch`, so a contact renamed since can still be
-  stopped.
+  Contacts, and a contact edited later doesn't move the watch. `unwatch` resolves the printed
+  form, or just its name, through the watch list, so a contact renamed since can still be stopped.
 - **Shown as asked, with what Contacts adds.** A name is shown with its phone numbers,
-  `text:Pat Doe (+14155550100)`; its email addresses are watched but not shown, since a number is
-  what someone texts from. A number or address is shown as it was typed, with the name when
-  exactly one contact has it, `text:+14155550100 (Pat Doe)`. The line reads back what was asked,
-  and a number is printed as Messages writes it, so the session can look the texts up by it.
+  `text:Pat Doe (+14155550100)`; its addresses are watched but not shown, since a number is what
+  someone texts from. A number or address is shown as typed, with the name when exactly one
+  contact has it, `text:+14155550100 (Pat Doe)`. A name's numbers are stored as ten digits and
+  printed as `+1` and those digits, which is how Messages writes a US number, so the session can
+  look the texts up by it.
 - **Read by row, not by time.** The standing is the count, the newest `message.ROWID` on the Mac,
   and what the last read found after it. A text synced late — the Mac asleep — keeps its sent
   time but takes the next row, so a cursor by time would skip it. The baseline is the newest row
   from anyone, so a person who has never texted still has a place to start from.
 - **What they wrote, only.** `is_from_me = 0`, no tapbacks (`associated_message_type`), no group
   events (`item_type`): a reaction or a rename isn't someone texting you.
-- **Never what it says.** The line is `text:Pat Doe (+14155550100) | 2 messages`: the sender is the reference,
-  and the body stays in the database. A text is the least trustworthy input inkling has — anyone
-  with the number can write anything — and the session can read it in one call when it wants to.
+- **Never what it says.** The line is `text:Pat Doe (+14155550100) | 2 messages`: the sender is
+  the reference, and the body stays in the database. A text is the least trustworthy input
+  inkling has — anyone with the number can write anything — and the session can read it in one
+  call when it wants to.
 - **Read every minute, whatever the quiet.** Every other watch slows to hourly once it has sat
   still for a day. That schedule exists to spare GitHub and the bridge; a texts read is a local
   query of milliseconds, and someone texting after a quiet day is exactly the news. A read
   shares GitHub's turn in the poll, under its lock, and is logged as `texts=`.
-- **It never finishes or pauses,** as a channel: it lives until its `--ttl`.
+- **It never finishes or pauses,** like a channel: it lives until its `--ttl`.
 
 **Access.** Both databases need Full Disk Access for the responsible app — the terminal that
 started Claude Code, which the hooks and the server inherit. A read that can't open `chat.db` is a
@@ -1683,16 +1684,15 @@ How rows get there:
 ## Not built, and what would change that
 
 - **Watching a filter rather than a thing.** *Anything from Pat, anywhere*, or *anything about
-  project X*: a standing query across sources rather than one reference. Texts are the first
-  watch shaped like a person, and a channel the first shaped like a stream; a filter is the next
-  step past both, and it is where a guess about what counts as news stops being the reader's own.
-  What would change this: a person watch or a channel watch that keeps being paired with the same
-  manual search.
-- **Treating every upstream's text as untrusted, explicitly.** A push already carries facts, not
-  bodies — who, how many, from → to — so a comment, a reply or a text can't speak in the
-  session's turn. Titles are the exception: a PR or Jira title is written by whoever opened it
-  and travels in `events`. What would change this: a source whose titles anyone can write, or
-  a push that needs to carry more than a count.
+  project X*: a standing query across sources rather than one reference. A texts watch is shaped
+  like a person and a channel like a stream; a filter is the next step past both, and the point
+  where inkling, not the reader, would decide what counts as news. What would change this: a
+  person or channel watch that keeps being paired with the same manual search.
+- **Marking all upstream text as untrusted.** A push already carries facts, not bodies — who,
+  how many, from → to — so a comment, a reply or a text can't speak in the session's turn. Titles
+  are the exception: a PR or Jira title is written by whoever opened it and travels in `events`.
+  What would change this: a source whose titles anyone can write, or a push that needs to carry
+  more than a count.
 
 - **Muting a bot's comments.** Every bot pushes, labelled `(bot)`. A bot that
   deletes and reposts instead of editing — some coverage reporters do —
