@@ -1,8 +1,8 @@
 //! What inkling does when Claude Code calls one of its hooks.
 
 use crate::{
-    Common, FRESH_FOR, HookEvent, Reading, SOCKET_ENV, ensure_serving, poll, reader, recall_store,
-    serve_config, stamp, subscribe, unsubscribe, watch_store,
+    Common, FRESH_FOR, HookEvent, Reading, SOCKET_ENV, Slow, ensure_serving, poll, reader,
+    recall_store, serve_config, stamp, subscribe, unsubscribe, watch_store,
 };
 use chrono::{DateTime, SubsecRound, Utc};
 use inkling::adapters::github::GitHubProvider;
@@ -169,7 +169,7 @@ fn refresh_within(
             &recall,
             &SystemClock,
             Reading::Stale(FRESH_FOR),
-            None,
+            Slow::default(),
             "prompt",
         )
     });

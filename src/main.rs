@@ -819,13 +819,16 @@ fn run(cli: &Cli, counted: &mut Counted) -> Result<i32, String> {
                 if !references.is_empty() {
                     let slack = slack_threads(&config, store.path())?;
                     let these = Reading::These(&references);
+                    let slow = Slow {
+                        slack: Some(&slack),
+                    };
                     match poll(
                         &config,
                         &watches,
                         &recall_store(&cli.common),
                         &clock,
                         these,
-                        Some(&slack),
+                        slow,
                         "watch",
                     ) {
                         Ok(polled) => {
@@ -958,16 +961,16 @@ fn run(cli: &Cli, counted: &mut Counted) -> Result<i32, String> {
                 // failure — a blip must not cost an agent its turn.
                 let serving = serve_config(&config, &cli.common);
                 let slack = slack_unless_serving(&config, &serving, store.path())?;
-                let slack = slack
-                    .as_ref()
-                    .map(|s| s as &dyn inkling::ports::MessageProvider);
+                let slow = Slow {
+                    slack: slack.as_ref().map(|s| s as _),
+                };
                 if let Err(error) = poll(
                     &config,
                     &watches,
                     &recall_store(&cli.common),
                     &clock,
                     Reading::Stale(FRESH_FOR),
-                    slack,
+                    slow,
                     "events",
                 ) {
                     tracing::warn!(%error, "could not refresh watches");
@@ -1998,6 +2001,13 @@ enum Reading<'a> {
     These(&'a [inkling::domain::model::Reference]),
 }
 
+/// The readers a caller may choose to wait on: a Slack read is a bridge call
+/// of up to a minute.
+#[derive(Default, Clone, Copy)]
+struct Slow<'a> {
+    slack: Option<&'a dyn inkling::ports::MessageProvider>,
+}
+
 /// Bring the watches up to date.
 fn poll(
     config: &Config,
@@ -2005,14 +2015,14 @@ fn poll(
     recall: &inkling::recall::Recall,
     clock: &SystemClock,
     reading: Reading,
-    slack: Option<&dyn inkling::ports::MessageProvider>,
+    slow: Slow,
     why: &str,
 ) -> Result<inkling::watch::Polled, String> {
     let poller = inkling::watch::Poller {
         store,
         github: &GitHubOnDemand(&config.github),
         jira: Some(&inkling::adapters::jira_acli::JiraProvider::new()),
-        slack,
+        slack: slow.slack,
         texts: Some(&inkling::adapters::texts_db::TextsDb::new(
             config.texts.messages(),
             config.texts.contacts(),
@@ -3619,7 +3629,9 @@ mod tests {
             &inkling::recall::Recall::new(dir.join("recall.db")),
             &super::SystemClock,
             super::Reading::Stale(chrono::TimeDelta::zero()),
-            Some(&Quiet),
+            super::Slow {
+                slack: Some(&Quiet),
+            },
             "test",
         )
         .unwrap();
