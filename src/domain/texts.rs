@@ -81,6 +81,25 @@ pub fn texts_from(who: &str, people: &[Person]) -> Result<Reference, String> {
             asked: Some(who.to_string()),
         });
     }
+    let person = one_person(who, people, "text")?;
+    match person.handles.is_empty() {
+        true => Err(format!(
+            "text:{who}: {} has no phone number or email address in Contacts",
+            person.name
+        )),
+        false => Ok(Reference::Texts {
+            handles: person.handles.clone(),
+            name: Some(person.name.clone()),
+            asked: None,
+        }),
+    }
+}
+
+/// The one contact `who` names: matched whole first, then as part of one
+/// name. More than one is refused with their names, so a watch is never on
+/// someone other than who was meant. `kind` is the target's prefix, for the
+/// refusal.
+fn one_person<'a>(who: &str, people: &'a [Person], kind: &str) -> Result<&'a Person, String> {
     let lower = who.to_lowercase();
     let whole: Vec<&Person> = people
         .iter()
@@ -94,16 +113,8 @@ pub fn texts_from(who: &str, people: &[Person]) -> Result<Reference, String> {
         _ => whole,
     };
     match matched.as_slice() {
-        [] => Err(format!("text:{who}: no contact is called that")),
-        [person] if person.handles.is_empty() => Err(format!(
-            "text:{who}: {} has no phone number or email address in Contacts",
-            person.name
-        )),
-        [person] => Ok(Reference::Texts {
-            handles: person.handles.clone(),
-            name: Some(person.name.clone()),
-            asked: None,
-        }),
+        [] => Err(format!("{kind}:{who}: no contact is called that")),
+        [person] => Ok(person),
         several => {
             let names: Vec<&str> = several.iter().take(5).map(|p| p.name.as_str()).collect();
             let more = match several.len() > names.len() {
@@ -111,7 +122,7 @@ pub fn texts_from(who: &str, people: &[Person]) -> Result<Reference, String> {
                 false => "",
             };
             Err(format!(
-                "text:{who}: {} contacts match ({}{more}); give more of the name",
+                "{kind}:{who}: {} contacts match ({}{more}); give more of the name",
                 several.len(),
                 names.join(", ")
             ))
