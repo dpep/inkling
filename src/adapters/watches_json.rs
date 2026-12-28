@@ -33,7 +33,7 @@ use std::path::{Path, PathBuf};
 /// an older build refuses a newer file rather than parse what it can and save
 /// back less (docs/watching.md, "An older build meets a newer store").
 /// `tests::stored_shape` stops compiling when the shape moves.
-pub const VERSION: u32 = 8;
+pub const VERSION: u32 = 9;
 
 /// The reader a person at a terminal is. Every watch has an owner and every
 /// read names one, so there is one rule rather than an owned path and an
@@ -99,6 +99,13 @@ pub const JIRA_RETRY_CAP: TimeDelta = TimeDelta::minutes(10);
 pub const TEXTS_READ_FLOOR: TimeDelta = TimeDelta::seconds(30);
 pub const TEXTS_RETRY_CAP: TimeDelta = TimeDelta::minutes(10);
 
+/// How often mail is read, whatever the quiet: someone writing after a quiet
+/// day is the news, as with texts, but each read is a login to Gmail, and
+/// mail is less urgent than a text. A failed read backs off as Slack's does:
+/// a wrong password retried every minute is how an account gets locked.
+pub const MAIL_READ_EVERY: TimeDelta = TimeDelta::minutes(5);
+pub const MAIL_RETRY_CAP: TimeDelta = TimeDelta::hours(1);
+
 /// The least time between attempts to read this kind of reference, when the
 /// last `failures` of them failed: the source's floor, doubled for each
 /// failure after the first, up to its cap.
@@ -108,6 +115,7 @@ fn attempt_floor(reference: &Reference, failures: u32) -> TimeDelta {
         Source::Jira => (JIRA_READ_FLOOR, JIRA_RETRY_CAP),
         Source::Slack => (SLACK_READ_FLOOR, SLACK_RETRY_CAP),
         Source::Texts => (TEXTS_READ_FLOOR, TEXTS_RETRY_CAP),
+        Source::Mail => (MAIL_READ_EVERY, MAIL_RETRY_CAP),
     };
     // Past any cap long before the shift could overflow.
     let doublings = failures.saturating_sub(1).min(10);
@@ -228,6 +236,9 @@ impl Watch {
             // however long they have been quiet.
             Some(seen) if self.reference.source() == Source::Texts => {
                 seen.at + FASTEST_READ.max(floor)
+            }
+            Some(seen) if self.reference.source() == Source::Mail => {
+                seen.at + MAIL_READ_EVERY.max(floor)
             }
             Some(seen) => seen.at + read_every(seen.at - self.quiet_since()).max(floor),
         };
@@ -2513,9 +2524,20 @@ mod tests {
                 "slack:mentions",
                 Some(Reference::AllTexts { unknown: true }),
             ),
-            Reference::AllTexts { .. } => {
-                (r#"{"AllTexts":{"unknown":true}}"#, "text:unknown", None)
-            }
+            Reference::AllTexts { .. } => (
+                r#"{"AllTexts":{"unknown":true}}"#,
+                "text:unknown",
+                Some(Reference::Mail {
+                    addresses: vec!["pat@example.com".into(), "pat@work.example".into()],
+                    name: Some("Pat Doe".into()),
+                    asked: Some("Pat@example.com".into()),
+                }),
+            ),
+            Reference::Mail { .. } => (
+                r#"{"Mail":{"addresses":["pat@example.com","pat@work.example"],"name":"Pat Doe","asked":"Pat@example.com"}}"#,
+                "mail:pat@example.com,pat@work.example",
+                None,
+            ),
         }
     }
 
@@ -2557,6 +2579,17 @@ mod tests {
             ),
             Standing::Texts { .. } => (
                 r#"{"kind":"texts","count":2,"newest":42,"arrived":[41,42],"from":[[41,"Pat Doe"],[42,"+14155550100"]]}"#,
+                Some(Standing::Mail {
+                    count: 2,
+                    cursor: crate::domain::watch::MailCursor {
+                        validity: 7,
+                        uid: 42,
+                    },
+                    arrived: [41, 42].into(),
+                }),
+            ),
+            Standing::Mail { .. } => (
+                r#"{"kind":"mail","count":2,"cursor":{"validity":7,"uid":42},"arrived":[41,42]}"#,
                 None,
             ),
         }
@@ -2595,7 +2628,7 @@ mod tests {
     #[allow(dead_code)]
     fn stored_shape(file: Watches, standing: Standing, axis: Axis, reference: Reference) {
         const _: () = assert!(
-            VERSION == 8,
+            VERSION == 9,
             "update the patterns below and `stored_kinds_keep_their_names` for this version"
         );
         let Watches {
@@ -2720,6 +2753,15 @@ mod tests {
                 arrived: _,
                 from: _,
             } => {}
+            Standing::Mail {
+                count: _,
+                cursor:
+                    crate::domain::watch::MailCursor {
+                        validity: _,
+                        uid: _,
+                    },
+                arrived: _,
+            } => {}
         }
         match axis {
             Axis::State
@@ -2753,6 +2795,11 @@ mod tests {
                 asked: _,
             }
             | Reference::AllTexts { unknown: _ }
+            | Reference::Mail {
+                addresses: _,
+                name: _,
+                asked: _,
+            }
             | Reference::SlackInbox { mentions: _ } => {}
         }
     }

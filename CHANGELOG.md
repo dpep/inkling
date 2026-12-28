@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+**Upgrading.** `watches.json` becomes version 9 on its first write; an older build then leaves it
+alone and says so. Update every copy of `inkling` on the machine.
+
+### New
+
+- **Mail** (Gmail): `inkling watch mail:Pat` pushes
+  `mail:Pat Doe (pat@example.com, pat@work.example) | 1 message` within about five minutes of
+  Pat writing from any address on their contact card; or watch one address, `mail:pat@example.com`.
+  Only the sender's address is read, never a subject, a body or a display name, and nothing is
+  marked read. To set up: make a Gmail app password, keep it in the Keychain as service
+  `inkling-gmail`, and `inkling config set mail.account you@gmail.com` (README, Mail).
+
 ## 0.8.0 — 2026-12-26
 
 **Upgrading.** `watches.json` becomes version 8 on its first write; an older build then leaves it

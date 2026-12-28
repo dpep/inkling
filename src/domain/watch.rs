@@ -99,6 +99,31 @@ pub enum Standing {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         from: Vec<(i64, String)>,
     },
+    /// Mail from one person: where the last read left off in the mailbox,
+    /// and the messages from them it found after the place before, by UID.
+    /// UIDs rather than dates for texts' reason: a late delivery keeps its
+    /// date but takes the next UID. `count` is `Channel`'s.
+    Mail {
+        count: u64,
+        cursor: MailCursor,
+        arrived: BTreeSet<u32>,
+    },
+}
+
+/// Where a read of a mailbox left off: the newest UID it saw, which means
+/// something only while the mailbox's UIDVALIDITY is the one it was read
+/// under. A new UIDVALIDITY numbers every message afresh.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MailCursor {
+    pub validity: u32,
+    pub uid: u32,
+}
+
+impl MailCursor {
+    /// Whether `uid`, read under `now`, came after this.
+    pub fn before(self, now: MailCursor, uid: u32) -> bool {
+        self.validity == now.validity && uid > self.uid
+    }
 }
 
 impl Standing {
@@ -112,7 +137,10 @@ impl Standing {
             Standing::GitHub { state, .. } => state.is_terminal(),
             Standing::JiraIssue { category, .. } => *category == Category::Done,
             // A conversation never finishes; the watch's deadline ends it.
-            Standing::Message { .. } | Standing::Channel { .. } | Standing::Texts { .. } => false,
+            Standing::Message { .. }
+            | Standing::Channel { .. }
+            | Standing::Texts { .. }
+            | Standing::Mail { .. } => false,
         }
     }
 }
@@ -147,7 +175,7 @@ impl Axis {
     pub fn of(reference: &Reference) -> Axis {
         match reference.source() {
             Source::Jira => Axis::Status,
-            Source::GitHub | Source::Slack | Source::Texts => Axis::State,
+            Source::GitHub | Source::Slack | Source::Texts | Source::Mail => Axis::State,
         }
     }
 
@@ -822,6 +850,30 @@ pub fn reading(before: Option<&Standing>, after: &Sighting) -> Reading {
                 }
             }
         }
+        Standing::Mail {
+            count,
+            cursor,
+            arrived,
+        } => {
+            if let Some(Standing::Mail {
+                count: had,
+                cursor: was,
+                ..
+            }) = before
+            {
+                // A new UIDVALIDITY starts again from here, silently: a new
+                // baseline is not news.
+                let new = arrived.iter().filter(|uid| was.before(*cursor, **uid));
+                *count = had + new.count() as u64;
+                if count != had {
+                    moved.push(Transition::new(
+                        Axis::Messages,
+                        had.to_string(),
+                        count.to_string(),
+                    ));
+                }
+            }
+        }
         Standing::JiraIssue { .. } | Standing::Message { .. } => {}
     }
     Reading { standing, moved }
@@ -881,7 +933,8 @@ fn compared(before: &Standing, standing: &Standing, after: &Sighting) -> Vec<Tra
             | Standing::JiraIssue { .. }
             | Standing::Message { .. }
             | Standing::Channel { .. }
-            | Standing::Texts { .. },
+            | Standing::Texts { .. }
+            | Standing::Mail { .. },
             _,
         ) => Vec::new(),
     }
@@ -1636,6 +1689,43 @@ mod tests {
     #[test]
     fn the_first_texts_reading_is_a_baseline() {
         assert!(changed(None, &seen_message(texts(Some(42), &[]))).is_empty());
+    }
+
+    fn mail(validity: u32, uid: u32, arrived: &[u32]) -> Standing {
+        Standing::Mail {
+            count: 2,
+            cursor: MailCursor { validity, uid },
+            arrived: arrived.iter().copied().collect(),
+        }
+    }
+
+    #[test]
+    fn mail_that_arrives_is_counted_once() {
+        let read = reading(
+            Some(&mail(7, 40, &[])),
+            &seen_message(mail(7, 42, &[41, 42])),
+        );
+        assert_eq!(labels(&read.moved), [("messages", "2", "4")]);
+        assert_eq!(read.moved[0].detail, None);
+        assert!(matches!(read.standing, Standing::Mail { count: 4, .. }));
+
+        // A slower poller's read reaching back past what is stored.
+        let again = reading(
+            Some(&mail(7, 42, &[41, 42])),
+            &seen_message(mail(7, 42, &[41, 42])),
+        );
+        assert!(again.moved.is_empty());
+    }
+
+    #[test]
+    fn a_renumbered_mailbox_and_a_first_read_are_baselines() {
+        let renumbered = reading(Some(&mail(7, 40, &[])), &seen_message(mail(8, 3, &[2, 3])));
+        assert!(renumbered.moved.is_empty());
+        assert!(matches!(
+            renumbered.standing,
+            Standing::Mail { count: 2, .. }
+        ));
+        assert!(changed(None, &seen_message(mail(7, 42, &[]))).is_empty());
     }
 
     fn ts(all: &[&str]) -> BTreeSet<String> {

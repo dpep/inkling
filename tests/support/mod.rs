@@ -1,7 +1,8 @@
 //! The real binary, its hooks and its server, against a fake Jira, a fake
-//! GitHub and a fake session, all on scratch paths.
+//! GitHub, a fake Gmail and a fake session, all on scratch paths.
 
 use chrono::{TimeDelta, Utc};
+use inkling::adapters::gmail_imap::fixture::{FakeImap, PASSWORD};
 use inkling::adapters::watches_json::WatchStore;
 use inkling::domain::watch::Event;
 use serde_json::{Value, json};
@@ -24,6 +25,7 @@ const PATIENCE: Duration = Duration::from_secs(30);
 pub struct World {
     dir: PathBuf,
     pub github: GitHub,
+    pub mail: FakeImap,
     inbox: Arc<Mutex<Vec<String>>>,
 }
 
@@ -35,18 +37,22 @@ impl World {
         std::fs::create_dir_all(dir.join("jira")).unwrap();
 
         let github = GitHub::start();
+        let mail = FakeImap::start();
         let config = format!(
             "[github]\napi_url = \"{}\"\ntoken_command = \"echo token\"\n[serve]\ninterval = \"1s\"\n\
-             [texts]\nmessages = \"{}\"\ncontacts = \"{}\"\n",
+             [texts]\nmessages = \"{}\"\ncontacts = \"{}\"\n\
+             [mail]\naccount = \"me@example.com\"\npassword_command = \"echo {PASSWORD}\"\nserver = \"{}\"\n",
             github.url,
             dir.join("chat.db").display(),
             dir.join("contacts").display(),
+            mail.url,
         );
         std::fs::write(dir.join("config.toml"), config).unwrap();
 
         let world = Self {
             inbox: listen(&dir.join("inbox")),
             github,
+            mail,
             dir,
         };
         world.hook("session-start", json!({"source": "startup"}));
@@ -159,11 +165,11 @@ impl World {
         self.dir.join("jira/hanging").exists()
     }
 
-    /// Have the server read everything now: a watch is read once a minute, so
-    /// make each look that old, then wake it.
+    /// Have the server read everything now: a watch is read at most every
+    /// five minutes, so make each look that old, then wake it.
     fn read(&self) {
         let now = Utc::now();
-        let then = now - TimeDelta::minutes(2);
+        let then = now - TimeDelta::minutes(6);
         self.store()
             .update(now, |watches| {
                 for watch in watches.watches.values_mut() {

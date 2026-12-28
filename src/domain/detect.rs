@@ -30,6 +30,8 @@ pub enum Target {
     },
     /// A person's texts, `text:who`: Contacts or the number says whose.
     Texts(String),
+    /// A person's mail, `mail:who`: Contacts or the address says whose.
+    Mail(String),
     /// A Slack channel by `#name` or id: a lookup says which, or its name.
     Channel(String),
     /// None of the above.
@@ -38,7 +40,7 @@ pub enum Target {
 
 /// Classify one positional argument.
 ///
-/// Order matters: inkling's own `text:` and `slack:` forms first, then a URL,
+/// Order matters: inkling's own `text:`, `mail:` and `slack:` forms first, then a URL,
 /// which is unambiguous, then the short form Inkling prints in its own
 /// output, then a bare number, then a channel's handle or id.
 ///
@@ -50,6 +52,9 @@ pub fn parse_target(arg: &str, hosts: &[String]) -> Result<Target, String> {
 
     if let Some(who) = strip_prefix_ignore_case(trimmed, "text:") {
         return Ok(Target::Texts(who.to_string()));
+    }
+    if let Some(who) = strip_prefix_ignore_case(trimmed, "mail:") {
+        return Ok(Target::Mail(who.to_string()));
     }
     match trimmed.to_lowercase().as_str() {
         "slack:dms" => return Ok(Target::Reference(Reference::SlackInbox { mentions: false })),
@@ -767,6 +772,7 @@ impl Named {
                 | Reference::SlackChannel { .. }
                 | Reference::Texts { .. }
                 | Reference::AllTexts { .. }
+                | Reference::Mail { .. }
                 | Reference::SlackInbox { .. },
             ) => false,
         }
@@ -1436,6 +1442,11 @@ mod tests {
             (" TEXT:Pat Doe ", Target::Texts("Pat Doe".into())),
             ("text:*", Target::Texts("*".into())),
             ("text:", Target::Texts("".into())),
+            (" Mail:Pat Doe ", Target::Mail("Pat Doe".into())),
+            (
+                "mail:pat@example.com",
+                Target::Mail("pat@example.com".into()),
+            ),
             ("slack:dms", inbox(false)),
             ("slack:DMs", inbox(false)),
             ("slack:mentions", inbox(true)),
@@ -1506,6 +1517,22 @@ mod tests {
             (
                 Reference::AllTexts { unknown: true },
                 Some(Target::Texts("unknown".into())),
+            ),
+            (
+                Reference::Mail {
+                    addresses: vec!["pat@example.com".into(), "pat@work.example".into()],
+                    name: Some("Pat Doe".into()),
+                    asked: None,
+                },
+                Some(Target::Mail("Pat Doe".into())),
+            ),
+            (
+                Reference::Mail {
+                    addresses: vec!["pat@example.com".into()],
+                    name: Some("Pat Doe".into()),
+                    asked: Some("Pat@example.com".into()),
+                },
+                Some(Target::Mail("Pat@example.com".into())),
             ),
         ];
         for (reference, resolved) in cases {

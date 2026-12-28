@@ -73,6 +73,14 @@ pub enum Reference {
     /// Texts from anyone, `text:*`, or from anyone Contacts doesn't have,
     /// `text:unknown`. Who sent them is the news, so it is read each time.
     AllTexts { unknown: bool },
+    /// Mail from one person, in Gmail: every message from any of their
+    /// addresses, lowercased and sorted. `name` and `asked` are `Texts`'s.
+    Mail {
+        addresses: Vec<String>,
+        name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        asked: Option<String>,
+    },
 }
 
 /// The upstream a reference is read from.
@@ -82,6 +90,7 @@ pub enum Source {
     Jira,
     Slack,
     Texts,
+    Mail,
 }
 
 impl Source {
@@ -91,19 +100,22 @@ impl Source {
             Source::Jira => "jira",
             Source::Slack => "slack",
             Source::Texts => "texts",
+            Source::Mail => "mail",
         }
     }
 }
 
 impl Reference {
-    /// A stream asked for by name — a channel, the inbox, someone's texts —
+    /// A stream asked for by name — a channel, the inbox, someone's texts or
+    /// mail —
     /// which never finishes: it ends only at its deadline, and never pauses.
     pub fn is_standing(&self) -> bool {
         match self {
             Reference::SlackChannel { .. }
             | Reference::SlackInbox { .. }
             | Reference::Texts { .. }
-            | Reference::AllTexts { .. } => true,
+            | Reference::AllTexts { .. }
+            | Reference::Mail { .. } => true,
             Reference::GitHub { .. }
             | Reference::JiraIssue { .. }
             | Reference::SlackMessage { .. } => false,
@@ -117,6 +129,7 @@ impl Reference {
             Reference::SlackMessage { .. } | Reference::SlackChannel { .. } => Source::Slack,
             Reference::Texts { .. } | Reference::AllTexts { .. } => Source::Texts,
             Reference::SlackInbox { .. } => Source::Slack,
+            Reference::Mail { .. } => Source::Mail,
         }
     }
 
@@ -137,6 +150,7 @@ impl Reference {
         match self {
             Reference::SlackChannel { channel, .. } => format!("slack:{channel}"),
             Reference::Texts { handles, .. } => format!("text:{}", handles.join(",")),
+            Reference::Mail { addresses, .. } => format!("mail:{}", addresses.join(",")),
             Reference::GitHub { .. }
             | Reference::JiraIssue { .. }
             | Reference::SlackMessage { .. }
@@ -146,7 +160,7 @@ impl Reference {
     }
 
     /// What `watch` takes back to name this again: the printed form, except
-    /// for a person's texts, which it names as asked, or by name.
+    /// for a person's texts or mail, which it names as asked, or by name.
     pub fn target(&self) -> String {
         match self {
             Reference::Texts {
@@ -155,7 +169,14 @@ impl Reference {
             Reference::Texts {
                 name: Some(name), ..
             } => format!("text:{name}"),
+            Reference::Mail {
+                asked: Some(asked), ..
+            } => format!("mail:{asked}"),
+            Reference::Mail {
+                name: Some(name), ..
+            } => format!("mail:{name}"),
             Reference::Texts { .. }
+            | Reference::Mail { .. }
             | Reference::GitHub { .. }
             | Reference::JiraIssue { .. }
             | Reference::SlackMessage { .. }
@@ -189,6 +210,15 @@ impl Reference {
             (
                 Reference::Texts { name, .. },
                 Reference::Texts {
+                    name: Some(known), ..
+                },
+            ) => {
+                *name = Some(known.clone());
+                false
+            }
+            (
+                Reference::Mail { name, .. },
+                Reference::Mail {
                     name: Some(known), ..
                 },
             ) => {
@@ -257,6 +287,21 @@ impl fmt::Display for Reference {
             Reference::SlackInbox { mentions: true } => write!(f, "slack:mentions"),
             Reference::AllTexts { unknown: false } => write!(f, "text:*"),
             Reference::AllTexts { unknown: true } => write!(f, "text:unknown"),
+            Reference::Mail {
+                asked: Some(asked),
+                name: Some(name),
+                ..
+            } => write!(f, "mail:{asked} ({name})"),
+            Reference::Mail {
+                asked: Some(asked), ..
+            } => write!(f, "mail:{asked}"),
+            // Every address, unlike texts: any of them is what they write from.
+            Reference::Mail {
+                name: Some(name),
+                addresses,
+                ..
+            } => write!(f, "mail:{name} ({})", addresses.join(", ")),
+            Reference::Mail { addresses, .. } => write!(f, "mail:{}", addresses.join(",")),
         }
     }
 }
@@ -439,5 +484,40 @@ mod tests {
         };
         assert_eq!(by_address.to_string(), "text:Pat Doe");
         assert!(texts(Some("Pat Doe"), None).same(&texts(None, Some("+14155550100"))));
+    }
+
+    #[test]
+    fn mail_is_one_watch_by_addresses_and_shows_every_one() {
+        let mail = |addresses: &[&str], name: Option<&str>, asked: Option<&str>| Reference::Mail {
+            addresses: addresses.iter().map(|a| a.to_string()).collect(),
+            name: name.map(Into::into),
+            asked: asked.map(Into::into),
+        };
+        let both = ["pat@example.com", "pat@work.example"];
+        let cases = [
+            (
+                mail(&both, Some("Pat Doe"), None),
+                "mail:Pat Doe (pat@example.com, pat@work.example)",
+                "mail:Pat Doe",
+            ),
+            (
+                mail(&both[..1], Some("Pat Doe"), Some("Pat@Example.com")),
+                "mail:Pat@Example.com (Pat Doe)",
+                "mail:Pat@Example.com",
+            ),
+            (
+                mail(&both[..1], None, Some("pat@example.com")),
+                "mail:pat@example.com",
+                "mail:pat@example.com",
+            ),
+        ];
+        for (reference, shown, target) in cases {
+            assert_eq!(reference.to_string(), shown);
+            assert_eq!(reference.target(), target);
+            assert!(reference.is_standing());
+        }
+        let by_name = mail(&both[..1], Some("Pat Doe"), None);
+        assert!(by_name.same(&mail(&both[..1], None, Some("pat@example.com"))));
+        assert!(!by_name.same(&mail(&both, Some("Pat Doe"), None)));
     }
 }

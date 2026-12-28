@@ -1,5 +1,5 @@
-//! Who a texts watch is for: a person, by name from Contacts, or by a phone
-//! number or email address.
+//! Who a texts or mail watch is for: a person, by name from Contacts, or by a
+//! phone number or email address.
 
 use crate::domain::model::Reference;
 
@@ -89,6 +89,58 @@ pub fn texts_from(who: &str, people: &[Person]) -> Result<Reference, String> {
         )),
         false => Ok(Reference::Texts {
             handles: person.handles.clone(),
+            name: Some(person.name.clone()),
+            asked: None,
+        }),
+    }
+}
+
+/// The mail watch `who` names: an email address, shown as given and with the
+/// name of the one contact who has it, or a contact by name, as every address
+/// they have. Matched as `texts_from` matches.
+pub fn mail_from(who: &str, people: &[Person]) -> Result<Reference, String> {
+    let who = who.trim();
+    if who.is_empty() {
+        return Err("mail: needs a name or email address".into());
+    }
+    if who.contains('@') {
+        let address = who.to_lowercase();
+        let shaped = address.split_once('@').is_some_and(|(local, domain)| {
+            !local.is_empty() && domain.contains('.') && !domain.contains('@')
+        });
+        if !shaped || address.contains(|c: char| c.is_whitespace() || c == ',') {
+            return Err(format!("mail:{who}: not an email address"));
+        }
+        let owners: Vec<&Person> = people
+            .iter()
+            .filter(|p| p.handles.contains(&address))
+            .collect();
+        return Ok(Reference::Mail {
+            addresses: vec![address],
+            name: match owners.as_slice() {
+                [owner] => Some(owner.name.clone()),
+                _ => None,
+            },
+            asked: Some(who.to_string()),
+        });
+    }
+    if who == "*" {
+        return Err("mail:*: every message isn't watched; name a person or an address".into());
+    }
+    let person = one_person(who, people, "mail")?;
+    let addresses: Vec<String> = person
+        .handles
+        .iter()
+        .filter(|h| h.contains('@'))
+        .cloned()
+        .collect();
+    match addresses.is_empty() {
+        true => Err(format!(
+            "mail:{who}: {} has no email address in Contacts; use mail:<address>",
+            person.name
+        )),
+        false => Ok(Reference::Mail {
+            addresses,
             name: Some(person.name.clone()),
             asked: None,
         }),
@@ -197,6 +249,47 @@ mod tests {
         ];
         let either = texts_from("4155550100", &shared).unwrap();
         assert_eq!(either.to_string(), "text:4155550100");
+    }
+
+    #[test]
+    fn a_name_is_mail_from_every_address_its_contact_has() {
+        let people = [
+            person(
+                "Pat Doe",
+                &["4155550100", "pat@example.com", "pat@work.example"],
+            ),
+            person("Sam Poe", &["4155550122"]),
+        ];
+        let pat = mail_from("pat", &people).unwrap();
+        assert_eq!(
+            pat.to_string(),
+            "mail:Pat Doe (pat@example.com, pat@work.example)"
+        );
+        let error = mail_from("sam", &people).unwrap_err();
+        assert!(error.contains("Sam Poe has no email address"), "{error}");
+        let error = mail_from("*", &people).unwrap_err();
+        assert!(error.contains("name a person"), "{error}");
+    }
+
+    #[test]
+    fn an_address_is_lowercased_and_named_by_the_one_contact_who_has_it() {
+        let cases = [
+            (" Pat@Work.Example ", Ok("mail:Pat@Work.Example (Pat Doe)")),
+            ("sam@example.com", Ok("mail:sam@example.com")),
+            ("pat@", Err("not an email address")),
+            ("a@b.example,c@d.example", Err("not an email address")),
+        ];
+        let people = [person("Pat Doe", &["pat@work.example"])];
+        for (asked, expected) in cases {
+            match (mail_from(asked, &people), expected) {
+                (Ok(reference), Ok(shown)) => {
+                    assert_eq!(reference.to_string(), shown);
+                    assert!(reference.key().ends_with(&asked.trim().to_lowercase()));
+                }
+                (Err(error), Err(said)) => assert!(error.contains(said), "{error}"),
+                (got, _) => panic!("{asked}: {got:?}"),
+            }
+        }
     }
 
     #[test]
