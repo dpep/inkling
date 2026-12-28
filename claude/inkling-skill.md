@@ -77,9 +77,29 @@ messages; `text:unknown` is texts from anyone not in Contacts, for "tell me when
 the contractor texts" when there's no number yet. Their news names who wrote.
 
 Mail is the same: watch it only when the user asks to hear from someone by
-email. A name takes every address on the contact's card. `wait` refuses it. If
-`watch` says no account is set, tell the user to follow the README's Mail
-setup; don't set it yourself.
+email. A name takes every address on the contact's card. `wait` refuses it.
+
+### Setting up mail
+
+Mail reads Gmail over IMAP with an app password kept in the Keychain. If
+`inkling config get mail.account` is empty, or a watch's error names
+`password_command`, walk the user through this once. The password is theirs:
+never ask for it in chat, never put it on a command line, never read it back.
+
+1. They make an app password at https://myaccount.google.com/apppasswords
+   (Google offers this only once 2-Step Verification is on).
+2. They store it, typing `!` so it runs in the session and prompts them for the
+   password, which they paste at the prompt:
+   `! security add-generic-password -U -s inkling-gmail -a <their address> -T /usr/bin/security -w`
+   `-U` replaces an entry that already exists ("The specified item already
+   exists" means it was left out); `-T` lets inkling read it without a dialog.
+3. With their go-ahead, `inkling config set mail.account <their address>`.
+4. Check it: `inkling watch mail:<their address> --ttl 1h` signs in and should
+   show `0 messages since watched`; then `inkling unwatch mail:<their address>`.
+   A sign-in error mentioning `password_command` means the Keychain entry or
+   the app password is wrong: repeat step 2. Mail is read-only: inkling opens
+   All Mail with `EXAMINE` and peeks at From headers, never marking, moving or
+   sending anything, which is worth saying if they ask.
 
 ## When news arrives
 
