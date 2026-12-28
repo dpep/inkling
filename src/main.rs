@@ -660,12 +660,14 @@ fn run(cli: &Cli, counted: &mut Counted) -> Result<i32, String> {
             let recall = recall_store(&cli.common);
             // Each source is read by a worker of its own, so none waits on
             // another and the loop is always free to deliver.
+            let gmail = gmail(&config);
             let poller = || inkling::watch::Poller {
                 store: &watches,
                 github: &github,
                 jira: None,
                 slack: None,
                 texts: Some(&texts),
+                mail: None,
                 clock: &clock,
                 recall: Some(&recall),
             };
@@ -692,6 +694,18 @@ fn run(cli: &Cli, counted: &mut Counted) -> Result<i32, String> {
                     poller.poll_jira("serve-jira", stop)
                 });
             };
+            let mail_worker = |beside: &inkling::serve::Beside| {
+                let Some(gmail) = &gmail else {
+                    return;
+                };
+                let poller = inkling::watch::Poller {
+                    mail: Some(gmail),
+                    ..poller()
+                };
+                keep_reading(beside, interval, |stop| {
+                    poller.poll_mail("serve-mail", stop)
+                });
+            };
             // Built on its own thread: the reader caches who you are in a
             // RefCell, which can't be shared.
             let slack_worker = |beside: &inkling::serve::Beside| {
@@ -710,7 +724,7 @@ fn run(cli: &Cli, counted: &mut Counted) -> Result<i32, String> {
             match inkling::serve::run(
                 serving,
                 &work,
-                &[&github_worker, &jira_worker, &slack_worker],
+                &[&github_worker, &jira_worker, &mail_worker, &slack_worker],
             )
             .map_err(|e| e.to_string())?
             {
@@ -818,14 +832,19 @@ fn run(cli: &Cli, counted: &mut Counted) -> Result<i32, String> {
                 // caller just asked not to happen.
                 if !references.is_empty() {
                     let slack = slack_threads(&config, store.path())?;
+                    let gmail = gmail(&config);
                     let these = Reading::These(&references);
+                    let slow = Slow {
+                        slack: Some(&slack),
+                        mail: gmail.as_ref().map(|g| g as _),
+                    };
                     match poll(
                         &config,
                         &watches,
                         &recall_store(&cli.common),
                         &clock,
                         these,
-                        Some(&slack),
+                        slow,
                         "watch",
                     ) {
                         Ok(polled) => {
@@ -958,16 +977,19 @@ fn run(cli: &Cli, counted: &mut Counted) -> Result<i32, String> {
                 // failure — a blip must not cost an agent its turn.
                 let serving = serve_config(&config, &cli.common);
                 let slack = slack_unless_serving(&config, &serving, store.path())?;
-                let slack = slack
-                    .as_ref()
-                    .map(|s| s as &dyn inkling::ports::MessageProvider);
+                // What the server reads anyway, like Slack.
+                let gmail = gmail(&config).filter(|_| slack.is_some());
+                let slow = Slow {
+                    slack: slack.as_ref().map(|s| s as _),
+                    mail: gmail.as_ref().map(|g| g as _),
+                };
                 if let Err(error) = poll(
                     &config,
                     &watches,
                     &recall_store(&cli.common),
                     &clock,
                     Reading::Stale(FRESH_FOR),
-                    slack,
+                    slow,
                     "events",
                 ) {
                     tracing::warn!(%error, "could not refresh watches");
@@ -1306,6 +1328,7 @@ fn wait_targets(
                 continue;
             }
             Target::Texts(who) => watch_instead(&format!("text:{who}")),
+            Target::Mail(who) => watch_instead(&format!("mail:{who}")),
             Target::Channel(handle) => {
                 format!("{handle}: wait takes pull requests and GitHub issues, not channels")
             }
@@ -1326,9 +1349,10 @@ fn wait_targets(
             0,
             format!("{reference}: wait takes pull requests and GitHub issues, not channels"),
         )),
-        Reference::SlackInbox { .. } | Reference::Texts { .. } | Reference::AllTexts { .. } => {
-            Some((0, watch_instead(reference)))
-        }
+        Reference::SlackInbox { .. }
+        | Reference::Texts { .. }
+        | Reference::AllTexts { .. }
+        | Reference::Mail { .. } => Some((0, watch_instead(reference))),
         Reference::SlackMessage { .. } => Some((
             1,
             format!(
@@ -1864,22 +1888,14 @@ fn watch_target(
 
     let target = target.trim();
     match parse_target(target, hosts)? {
-        Target::Texts(who) => {
-            // What is watched, by the form inkling prints it in or the one
-            // it says to watch it by, taken back as it is: the person's
-            // contact may have changed since.
-            let target = format!("text:{who}");
-            let printed = known.iter().find(|r| {
-                r.to_string().eq_ignore_ascii_case(&target)
-                    || r.target().eq_ignore_ascii_case(&target)
-            });
-            printed.cloned().map_or_else(|| named(&target), Ok)
-        }
+        Target::Texts(who) => person(&format!("text:{who}"), known, named),
+        Target::Mail(who) => person(&format!("mail:{who}"), known, named),
         Target::Channel(handle) => named(&handle),
         Target::Unknown(word) => Err(format!(
             "{word}: {verb} takes pull requests, Jira issues, Slack messages, \
-             Slack channels, slack:dms, slack:mentions and texts — a channel is #name, \
-             its id, or its link; texts are text:name, text:number or text:address"
+             Slack channels, slack:dms, slack:mentions, texts and mail — a channel is #name, \
+             its id, or its link; texts are text:name, text:number or text:address; \
+             mail is mail:name or mail:address"
         )),
         Target::Reference(Reference::SlackChannel { channel: id, .. }) => named(&id),
         Target::Reference(reference) => Ok(reference),
@@ -1899,17 +1915,52 @@ fn watch_target(
     }
 }
 
-/// What a target names rather than spells out: a person's texts by
-/// `text:who`, or a Slack channel by `#name` or id.
+/// Someone's texts or mail, by the form inkling prints it in or the one it
+/// says to watch it by, taken back as it is watched: the person's contact may
+/// have changed since. Otherwise what `named` resolves.
+fn person(
+    target: &str,
+    known: &[inkling::domain::model::Reference],
+    named: &dyn Fn(&str) -> Result<inkling::domain::model::Reference, String>,
+) -> Result<inkling::domain::model::Reference, String> {
+    let printed = known.iter().find(|r| {
+        r.to_string().eq_ignore_ascii_case(target) || r.target().eq_ignore_ascii_case(target)
+    });
+    printed.cloned().map_or_else(|| named(target), Ok)
+}
+
+/// What a target names rather than spells out: a person's texts or mail by
+/// `text:who` or `mail:who`, or a Slack channel by `#name` or id.
 fn named<R: slack_claude::Runner>(
     handle: &str,
     config: &Config,
     slack: &slack_claude::SlackClaude<R>,
     store: &JsonStore,
 ) -> Result<inkling::domain::model::Reference, String> {
+    if let Some(who) = handle.strip_prefix("mail:") {
+        return mail_from(who, config);
+    }
     match handle.strip_prefix("text:") {
         Some(who) => texts_from(who, config),
         None => slack_channel(handle, slack, store),
+    }
+}
+
+/// A person's mail, by name from Contacts, or by address. Like a number for
+/// texts, an address needs Contacts only for its name.
+fn mail_from(who: &str, config: &Config) -> Result<inkling::domain::model::Reference, String> {
+    use inkling::domain::texts::mail_from;
+    if config.mail.account.is_none() {
+        return Err(format!(
+            "mail:{who}: no Gmail account to read; set one with \
+             `inkling config set mail.account you@gmail.com` (README, Mail)"
+        ));
+    }
+    match inkling::adapters::texts_db::people(&config.texts.contacts()) {
+        Ok(people) => mail_from(who, &people),
+        Err(error) => {
+            mail_from(who, &[]).map_err(|_| format!("mail:{who}: can't read Contacts: {error}"))
+        }
     }
 }
 
@@ -1998,6 +2049,23 @@ enum Reading<'a> {
     These(&'a [inkling::domain::model::Reference]),
 }
 
+/// The readers a caller may choose to wait on: a Slack read is a bridge call
+/// of up to a minute, and a mail read a login over the network.
+#[derive(Default, Clone, Copy)]
+struct Slow<'a> {
+    slack: Option<&'a dyn inkling::ports::MessageProvider>,
+    mail: Option<&'a dyn inkling::ports::MailProvider>,
+}
+
+/// The Gmail account mail watches read, when one is set.
+fn gmail(config: &Config) -> Option<inkling::adapters::gmail_imap::Gmail> {
+    Some(inkling::adapters::gmail_imap::Gmail::new(
+        config.mail.server.clone(),
+        config.mail.account.clone()?,
+        config.mail.password_command()?,
+    ))
+}
+
 /// Bring the watches up to date.
 fn poll(
     config: &Config,
@@ -2005,14 +2073,15 @@ fn poll(
     recall: &inkling::recall::Recall,
     clock: &SystemClock,
     reading: Reading,
-    slack: Option<&dyn inkling::ports::MessageProvider>,
+    slow: Slow,
     why: &str,
 ) -> Result<inkling::watch::Polled, String> {
     let poller = inkling::watch::Poller {
         store,
         github: &GitHubOnDemand(&config.github),
         jira: Some(&inkling::adapters::jira_acli::JiraProvider::new()),
-        slack,
+        slack: slow.slack,
+        mail: slow.mail,
         texts: Some(&inkling::adapters::texts_db::TextsDb::new(
             config.texts.messages(),
             config.texts.contacts(),
@@ -2120,7 +2189,11 @@ fn standing(standing: Option<&inkling::domain::watch::Standing>) -> String {
             said.join(", ")
         }
         // Since the watch began: the running count, which no line says.
-        Some(Standing::Channel { count, .. } | Standing::Texts { count, .. }) => {
+        Some(
+            Standing::Channel { count, .. }
+            | Standing::Texts { count, .. }
+            | Standing::Mail { count, .. },
+        ) => {
             format!("{} since watched", counted(*count, MESSAGE))
         }
     }
@@ -3303,6 +3376,11 @@ mod tests {
                 name: Some("Sam Roe".into()),
                 asked: Some("+14155550101".into()),
             },
+            inkling::domain::model::Reference::Mail {
+                addresses: vec!["pat@example.com".into(), "pat@work.example".into()],
+                name: Some("Pat Doe".into()),
+                asked: None,
+            },
         ];
         let watch_instead = |t: &str| {
             format!("!{t}: wait takes pull requests and GitHub issues — use `inkling watch {t}`")
@@ -3366,6 +3444,21 @@ mod tests {
                 "text:Sam Roe",
                 same("slack:text:Sam Roe"),
                 watch_instead("text:Sam Roe"),
+            ),
+            (
+                "mail:pat@example.com",
+                same("slack:mail:pat@example.com"),
+                watch_instead("mail:pat@example.com"),
+            ),
+            (
+                "Mail:pat doe",
+                same("mail:Pat Doe (pat@example.com, pat@work.example)"),
+                watch_instead("mail:pat doe"),
+            ),
+            (
+                "mail:Pat Doe (pat@example.com, pat@work.example)",
+                same("mail:Pat Doe (pat@example.com, pat@work.example)"),
+                watch_instead("mail:Pat Doe (pat@example.com, pat@work.example)"),
             ),
             ("slack:dms", same("slack:dms"), watch_instead("slack:dms")),
             ("SLACK:DMS", same("slack:dms"), watch_instead("slack:dms")),
@@ -3619,7 +3712,10 @@ mod tests {
             &inkling::recall::Recall::new(dir.join("recall.db")),
             &super::SystemClock,
             super::Reading::Stale(chrono::TimeDelta::zero()),
-            Some(&Quiet),
+            super::Slow {
+                slack: Some(&Quiet),
+                mail: None,
+            },
             "test",
         )
         .unwrap();

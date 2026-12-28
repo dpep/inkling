@@ -234,7 +234,8 @@ impl Recall {
                     Standing::Channel { arrived, .. } => (Some(arrived), "posted"),
                     Standing::GitHub { .. }
                     | Standing::JiraIssue { .. }
-                    | Standing::Texts { .. } => (None, ""),
+                    | Standing::Texts { .. }
+                    | Standing::Mail { .. } => (None, ""),
                 };
                 for (ts, user) in posts.into_iter().flatten() {
                     let by = sighting.by.names.get(user).unwrap_or(user);
@@ -753,6 +754,7 @@ pub const SOURCES: &[&str] = &[
     Source::Jira.as_str(),
     Source::Slack.as_str(),
     Source::Texts.as_str(),
+    Source::Mail.as_str(),
 ];
 
 /// Where to open it, when that can be said without asking anyone. Jira and
@@ -770,6 +772,7 @@ fn url(reference: &Reference) -> Option<String> {
         | Reference::SlackChannel { .. }
         | Reference::Texts { .. }
         | Reference::AllTexts { .. }
+        | Reference::Mail { .. }
         | Reference::SlackInbox { .. } => None,
     }
 }
@@ -786,7 +789,9 @@ fn state(standing: &Standing) -> String {
             1 => "1 reply".into(),
             n => format!("{n} replies"),
         },
-        Standing::Channel { count, .. } | Standing::Texts { count, .. } => {
+        Standing::Channel { count, .. }
+        | Standing::Texts { count, .. }
+        | Standing::Mail { count, .. } => {
             format!("{count} new since watched")
         }
     }

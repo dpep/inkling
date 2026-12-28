@@ -16,10 +16,10 @@ use crate::adapters::lock::FileLock;
 use crate::adapters::watches_json::{Seen, Watch, WatchStore, Watches};
 use crate::domain::model::{Reference, Source};
 use crate::domain::slack::ts_key;
-use crate::domain::watch::{Actors, Event, Sighting, Span, Standing};
+use crate::domain::watch::{Actors, Event, MailCursor, Sighting, Span, Standing};
 use crate::ports::{
-    Clock, JiraIssueProvider, MessageProvider, RefError, Senders, StatusProvider, StoreError,
-    TextProvider,
+    Clock, JiraIssueProvider, MailProvider, MessageProvider, ProviderError, RefError, Senders,
+    StatusProvider, StoreError, TextProvider,
 };
 use crate::recall::Recall;
 use chrono::{DateTime, TimeDelta, Utc};
@@ -35,6 +35,9 @@ pub struct Poller<'a> {
     pub slack: Option<&'a dyn MessageProvider>,
     /// `None` leaves texts unread by this caller: only this Mac has them.
     pub texts: Option<&'a dyn TextProvider>,
+    /// `None` leaves mail unread by this caller. A read is a login to Gmail,
+    /// which a prompt hook's budget shouldn't spend.
+    pub mail: Option<&'a dyn MailProvider>,
     pub clock: &'a dyn Clock,
     /// Where readings are also remembered, for `inkling recall`. A side
     /// effect only: nothing here reads it back, and a failed write is
@@ -86,13 +89,17 @@ fn is_texts(reference: &Reference) -> bool {
     reference.source() == Source::Texts
 }
 
+fn is_mail(reference: &Reference) -> bool {
+    reference.source() == Source::Mail
+}
+
 /// Whether anything a caller without the bridge would read is due: what the
 /// prompt hook asks before paying for a GitHub token.
 pub fn due_without_bridge(watches: &Watches, now: DateTime<Utc>, floor: TimeDelta) -> bool {
     watches
         .due_now(now, floor)
         .iter()
-        .any(|reference| !is_slack(reference))
+        .any(|reference| !is_slack(reference) && !is_mail(reference))
 }
 
 fn name(so_far: &[String], reference: &Reference, error: &impl std::fmt::Display) {
@@ -148,6 +155,12 @@ impl Poller<'_> {
         self.read_due(TimeDelta::zero(), why, &is_jira, None, &mut || !stop())
     }
 
+    /// The server's mail worker: every due mail watch, in one session. Like
+    /// `poll_jira`, takes no poll lock.
+    pub fn poll_mail(&self, why: &str, stop: &dyn Fn() -> bool) -> Result<Polled, StoreError> {
+        self.read_due(TimeDelta::zero(), why, &is_mail, None, &mut || !stop())
+    }
+
     /// The server's Slack worker: each due Slack watch in turn, until `stop`.
     /// Takes no poll lock — the claim is what keeps two readers from paying
     /// for one reading — so GitHub and Jira never wait on the bridge.
@@ -182,12 +195,16 @@ impl Poller<'_> {
             ..Polled::default()
         };
         let (mut github, mut jira, mut slack) = (Vec::new(), Vec::new(), Vec::new());
+        let mut mail = Vec::new();
         for reference in references {
             match reference.source() {
                 // Texts are a local read, quick enough to share GitHub's turn.
                 Source::GitHub | Source::Texts => github.push(reference),
                 Source::Jira => jira.push(reference),
                 Source::Slack => slack.push(reference),
+                // Off the network and able to hang, like Jira; one login
+                // serves every mail watch.
+                Source::Mail => mail.push(reference),
             }
         }
         let mut first = true;
@@ -199,7 +216,8 @@ impl Poller<'_> {
         // As many issues as are read at once, so one that hangs holds up only
         // those beside it, and each is stamped close to when it was read.
         let few = jira.chunks(crate::adapters::jira_acli::CONCURRENCY);
-        for group in few.chain(slack.chunks(1)) {
+        let mail_group = Some(mail.as_slice()).filter(|m| !m.is_empty());
+        for group in few.chain(mail_group).chain(slack.chunks(1)) {
             if !go_on() {
                 break;
             }
@@ -218,6 +236,7 @@ impl Poller<'_> {
             github = github.iter().filter(|r| !is_texts(r)).count(),
             texts = github.iter().filter(|r| is_texts(r)).count(),
             jira = jira.len(),
+            mail = mail.len(),
             slack = slack.len(),
             read = polled.sightings.len(),
             events = polled.events.len(),
@@ -325,6 +344,7 @@ impl Poller<'_> {
             .filter(|r| self.slack.is_some() || !is_slack(r))
             .filter(|r| self.jira.is_some() || !is_jira(r))
             .filter(|r| self.texts.is_some() || !is_texts(r))
+            .filter(|r| self.mail.is_some() || !is_mail(r))
             .collect()
     }
 
@@ -344,6 +364,7 @@ impl Poller<'_> {
 
         let (mut pulls, mut keys) = (Vec::new(), Vec::new());
         let (mut messages, mut channels, mut texts) = (Vec::new(), Vec::new(), Vec::new());
+        let mut mail = Vec::new();
         for reference in references {
             match reference {
                 Reference::GitHub { .. } => pulls.push(reference.clone()),
@@ -361,6 +382,7 @@ impl Poller<'_> {
                 Reference::Texts { handles, .. } => texts.push((reference, Senders::Of(handles))),
                 Reference::AllTexts { unknown: false } => texts.push((reference, Senders::Anyone)),
                 Reference::AllTexts { unknown: true } => texts.push((reference, Senders::Unknown)),
+                Reference::Mail { addresses, .. } => mail.push((reference, addresses.as_slice())),
             }
         }
 
@@ -467,7 +489,80 @@ impl Poller<'_> {
         if let Some(provider) = self.texts {
             self.texts(provider, &texts, &mut seen, failures, gone);
         }
+        if let Some(provider) = self.mail.filter(|_| !mail.is_empty()) {
+            self.mail(provider, &mail, &mut seen, failures);
+        }
         seen
+    }
+
+    /// Each person's mail after where their last reading left off, from one
+    /// read of the mailbox. No reading yet is a baseline. Who sent what is
+    /// matched here, not by Gmail's search: its index lags delivery.
+    ///
+    /// Never "gone": a mailbox that can't be read is a password or a
+    /// network, not a person who disappeared.
+    fn mail(
+        &self,
+        provider: &dyn MailProvider,
+        references: &[(&Reference, &[String])],
+        seen: &mut Vec<(Reference, Sighting)>,
+        failures: &mut Vec<String>,
+    ) {
+        let watches = self.store.read();
+        let before: Vec<Option<MailCursor>> = references
+            .iter()
+            .map(
+                |(reference, _)| match watches.watches.get(&reference.key()) {
+                    Some(Watch {
+                        seen:
+                            Some(Seen {
+                                standing: Standing::Mail { cursor, .. },
+                                ..
+                            }),
+                        ..
+                    }) => Some(*cursor),
+                    _ => None,
+                },
+            )
+            .collect();
+        // From the furthest back any of them is. A UIDVALIDITY only grows,
+        // and a watch still on an older one starts again whatever is read.
+        let after = before
+            .iter()
+            .flatten()
+            .max_by_key(|c| (c.validity, std::cmp::Reverse(c.uid)))
+            .copied();
+        let mailbox = match provider.read(after) {
+            Ok(mailbox) => mailbox,
+            Err(error) => {
+                tracing::warn!(%error, watches = references.len(), "mail unreachable");
+                let prefix = ProviderError::prefix(references[0].0);
+                failures.push(format!("{prefix}{error}"));
+                return;
+            }
+        };
+        for (&(reference, addresses), before) in references.iter().zip(before) {
+            let arrived = mailbox
+                .arrived
+                .iter()
+                .filter(|(uid, from)| {
+                    before.is_some_and(|was| was.before(mailbox.newest, **uid))
+                        && addresses.contains(from)
+                })
+                .map(|(uid, _)| *uid)
+                .collect();
+            seen.push((
+                reference.clone(),
+                Sighting::new(
+                    Standing::Mail {
+                        count: 0,
+                        cursor: mailbox.newest,
+                        arrived,
+                    },
+                    "",
+                ),
+            ));
+        }
     }
 
     /// Each person's texts after the newest message the last reading saw. No
@@ -774,6 +869,7 @@ mod tests {
         jira: ScriptedIssues,
         slack: ScriptedMessages,
         texts: ScriptedTexts,
+        mail: ScriptedMail,
         clock: FixedClock,
         _serial: std::sync::MutexGuard<'static, ()>,
     }
@@ -818,6 +914,43 @@ mod tests {
         }
     }
 
+    /// One mailbox: every message's sender, by UID. `down` fails every read.
+    #[derive(Default)]
+    struct ScriptedMail {
+        from: RefCell<std::collections::BTreeMap<u32, String>>,
+        asked: RefCell<Vec<Option<MailCursor>>>,
+        down: std::cell::Cell<bool>,
+    }
+
+    impl ScriptedMail {
+        fn deliver(&self, address: &str) {
+            let mut from = self.from.borrow_mut();
+            let uid = from.keys().last().map_or(1, |last| last + 1);
+            from.insert(uid, address.into());
+        }
+    }
+
+    impl MailProvider for ScriptedMail {
+        fn read(&self, after: Option<MailCursor>) -> Result<crate::ports::Mailbox, RefError> {
+            self.asked.borrow_mut().push(after);
+            if self.down.get() {
+                return Err(RefError::Other("login refused".into()));
+            }
+            let from = self.from.borrow();
+            Ok(crate::ports::Mailbox {
+                newest: MailCursor {
+                    validity: 1,
+                    uid: from.keys().last().copied().unwrap_or(0),
+                },
+                arrived: after.map_or_else(Default::default, |after| {
+                    from.range(after.uid + 1..)
+                        .map(|(uid, who)| (*uid, who.clone()))
+                        .collect()
+                }),
+            })
+        }
+    }
+
     impl Harness {
         fn new(name: &str) -> Self {
             Self {
@@ -827,6 +960,7 @@ mod tests {
                 jira: ScriptedIssues::default(),
                 slack: ScriptedMessages::default(),
                 texts: ScriptedTexts::default(),
+                mail: ScriptedMail::default(),
                 clock: FixedClock::at("2026-09-20T12:00:00Z"),
             }
         }
@@ -838,9 +972,15 @@ mod tests {
                 jira: Some(&self.jira),
                 slack: Some(&self.slack),
                 texts: Some(&self.texts),
+                mail: Some(&self.mail),
                 clock: &self.clock,
                 recall: None,
             }
+        }
+
+        /// Poll whatever is due now.
+        fn poll_at(&self) -> Polled {
+            self.poller().poll(TimeDelta::zero(), "test").unwrap()
         }
 
         /// Poll whatever is due, then let a reading's worth of time pass so
@@ -1087,6 +1227,71 @@ mod tests {
         );
         assert_eq!(polled.events[0].detail, None);
         assert_eq!(*h.texts.asked.borrow(), [None, Some(1), Some(1)]);
+    }
+
+    #[test]
+    fn mail_for_everyone_watched_is_one_read_every_five_minutes() {
+        let h = Harness::new("mail");
+        let mail = |addresses: &[&str]| Reference::Mail {
+            addresses: addresses.iter().map(|a| a.to_string()).collect(),
+            name: None,
+            asked: None,
+        };
+        let (pat, sam) = (
+            mail(&["pat@example.com", "pat@work.example"]),
+            mail(&["sam@example.com"]),
+        );
+        h.mail.deliver("pat@example.com");
+        h.watch(&pat);
+        h.watch(&sam);
+        assert!(h.poll().events.is_empty(), "baseline");
+
+        h.mail.deliver("pat@work.example");
+        h.mail.deliver("stranger@example.com");
+        h.mail.deliver("pat@example.com");
+        h.mail.deliver("sam@example.com");
+        assert!(h.poll().watched == 0, "not due a minute later");
+        h.clock.advance(TimeDelta::minutes(4));
+        let polled = h.poll();
+        let moved: Vec<(String, &str, &str)> = polled
+            .events
+            .iter()
+            .map(|e| (e.reference.key(), e.from.as_str(), e.to.as_str()))
+            .collect();
+        assert_eq!(moved, [(pat.key(), "0", "2"), (sam.key(), "0", "1"),]);
+        let cursor = |uid| Some(MailCursor { validity: 1, uid });
+        assert_eq!(
+            *h.mail.asked.borrow(),
+            [None, cursor(1)],
+            "one read for both"
+        );
+    }
+
+    #[test]
+    fn a_mailbox_that_cannot_be_read_backs_off_and_is_never_gone() {
+        let h = Harness::new("mail-down");
+        let pat = Reference::Mail {
+            addresses: vec!["pat@example.com".into()],
+            name: None,
+            asked: None,
+        };
+        h.watch(&pat);
+        h.poll_at();
+        h.mail.down.set(true);
+        let reads = || h.mail.asked.borrow().len();
+        let mut failed_at = Vec::new();
+        for minute in 1..=40 {
+            h.clock.advance(TimeDelta::minutes(1));
+            let before = reads();
+            let polled = h.poll_at();
+            if reads() > before {
+                assert!(polled.failures[0].starts_with("mail read failed: login refused"));
+                failed_at.push(minute);
+            }
+        }
+        // Every five minutes, then ten, then twenty.
+        assert_eq!(failed_at, [5, 10, 20, 40]);
+        assert!(h.store.read().watches.contains_key(&pat.key()));
     }
 
     #[test]
@@ -1985,6 +2190,7 @@ mod tests {
                     jira: Some(&self.h.jira),
                     slack: Some(&self.slack),
                     texts: None,
+                    mail: None,
                     clock: &self.h.clock,
                     recall: None,
                 }

@@ -35,6 +35,53 @@ pub struct Config {
     pub serve: Serve,
     #[serde(default)]
     pub texts: Texts,
+    #[serde(default)]
+    pub mail: Mail,
+}
+
+/// The Gmail account mail watches read, over IMAP with an app password.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Mail {
+    /// The address to read. Unset, mail can't be watched.
+    #[serde(default)]
+    pub account: Option<String>,
+    /// Prints the app password. Never the password itself: this file is
+    /// meant to be committable. `{account}` is the account, quoted.
+    #[serde(default = "d_password_command")]
+    pub password_command: String,
+    #[serde(default = "d_mail_server")]
+    pub server: crate::adapters::gmail_imap::Server,
+}
+
+impl Mail {
+    /// `password_command` for the account, when there is one.
+    pub fn password_command(&self) -> Option<String> {
+        let account = self.account.as_deref()?;
+        let quoted = format!("'{}'", account.replace('\'', "'\\''"));
+        Some(self.password_command.replace("{account}", &quoted))
+    }
+}
+
+impl Default for Mail {
+    fn default() -> Self {
+        Self {
+            account: None,
+            password_command: d_password_command(),
+            server: d_mail_server(),
+        }
+    }
+}
+
+fn d_password_command() -> String {
+    "security find-generic-password -s inkling-gmail -a {account} -w".into()
+}
+
+fn d_mail_server() -> crate::adapters::gmail_imap::Server {
+    crate::adapters::gmail_imap::Server::Tls {
+        host: "imap.gmail.com".into(),
+        port: 993,
+    }
 }
 
 /// Where this Mac keeps texts and contacts. Defaults to where the Messages
@@ -562,6 +609,9 @@ mod tests {
             "serve.idle_after",
             "slack.mcp",
             "texts.messages",
+            "mail.account",
+            "mail.password_command",
+            "mail.server",
         ] {
             assert!(keys.contains(&key), "{key} missing from {keys:?}");
         }
@@ -576,6 +626,26 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{} = {value}: {e}", setting.key));
             assert_eq!(set.settings(), defaults, "{} = {value}", setting.key);
         }
+    }
+
+    #[test]
+    fn the_mail_password_is_found_by_the_account_and_never_sent_in_the_clear() {
+        let config =
+            super::Config::parse("[mail]\naccount = \"pat's@example.com\"", "<test>").unwrap();
+        assert_eq!(
+            config.mail.password_command().as_deref(),
+            Some(r#"security find-generic-password -s inkling-gmail -a 'pat'\''s@example.com' -w"#)
+        );
+        assert_eq!(
+            super::Config::with_defaults().mail.password_command(),
+            None,
+            "no account, nothing to read"
+        );
+        let error =
+            super::Config::parse("[mail]\nserver = \"imap://imap.gmail.com:143\"", "<test>")
+                .unwrap_err()
+                .to_string();
+        assert!(error.contains("loopback"), "{error}");
     }
 
     #[test]

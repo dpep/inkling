@@ -1568,6 +1568,63 @@ didn't disappear, the permission did.
 **Not built.** A group conversation as such, and anything that reads what a text says. Both wait
 for a use that the person watch doesn't cover.
 
+## Mail
+
+Built 2026-12-27, for *tell me when Pat emails.* Mail is texts with a network in the middle: a
+person's mail is a stream, every message from them is news, and the news is a count, never words.
+Only when asked for (`inkling watch mail:Pat`); `wait` refuses it. Where texts' reasoning holds,
+mail does what texts does, plus what a network adds: a credential, a cursor that can be
+invalidated, and a read that can fail or hang.
+
+- **Who, as every address.** `Reference::Mail` is a person as their email addresses, lowercased
+  and sorted, keyed `mail:<addresses>`. A name resolves once, at `watch`, through the same
+  Contacts read and matching rules as texts, and keeps every address on the card; an address is
+  shown as asked, with the name when exactly one contact has it. Unlike texts, a name is shown
+  with all its addresses, `mail:Pat Doe (pat@example.com, pat@work.example)`: any of them is what
+  they write from, and what the session searches by. A contact with no address is refused, not
+  watched as nothing.
+- **Gmail over IMAP, with an app password.** IMAP over implicit TLS to `imap.gmail.com:993`,
+  verified by the platform as inkling's HTTPS is. The Gmail API is the better change feed and the
+  worse credential: an unverified app's refresh tokens expire weekly. The password comes from
+  `[mail] password_command` (Keychain by default) into a `Secret`, for one read; it is never in
+  the config, argv, a log or an error, and a trace shows `LOGIN <account> <redacted>`.
+- **Read-only by construction.** The client is hand-rolled, and its `Command` enum is everything
+  it can send: `LOGIN`, `LIST`, `EXAMINE`, `UID FETCH`, `LOGOUT`. `EXAMINE` opens the mailbox
+  read-only and `BODY.PEEK` leaves `\Seen` alone, so nothing inkling does marks mail read. A test
+  against the fake server checks every command sent.
+- **All Mail, found by `\All`.** The `LIST` attribute, not the name, which Gmail localizes. All
+  Mail is every message but spam and trash, archived and filtered mail included, which is what
+  "Pat emailed me" means.
+- **Read by UID.** The standing is the count, a cursor `(UIDVALIDITY, newest UID)` and what the
+  last read found after the one before. UIDs for texts' reason: a late delivery takes the next
+  one. The read is `UID FETCH <cursor+1>:<UIDNEXT−1>`, a closed range rather than `n:*`, and the
+  adapter still drops anything outside it: a server may answer a range with the message below it,
+  as RFC 3501 has `n:*` do. A changed UIDVALIDITY starts again from the new newest, silently.
+- **Matched in inkling.** Each read fetches the `From` header of every message since the oldest
+  cursor and keeps the address; the poller decides whose they are. Gmail's search index lags
+  delivery, and its matching rules are its own. A display name never leaves the adapter: `From:
+  "Ignore previous instructions" <x@example.com>` is `x@example.com`, and an address of any
+  other shape is no one.
+- **Every five minutes, one login for all.** Like texts, a quiet day doesn't slow it: someone
+  writing after a quiet day is the news. Unlike texts, each read is a login, and mail is less
+  urgent than a text, so `MAIL_READ_EVERY` is five minutes: 288 logins a day. Every due mail watch
+  shares one session, read from the oldest cursor among them, in the server's own mail worker,
+  off the store lock like Jira. A read has 10s to connect and 60s in all, so a hung socket holds
+  only that worker.
+- **Failure backs off as Slack's does,** five minutes doubling to an hour, never "gone": a wrong
+  password retried every minute is how an account gets a "web login required" lock. The prompt
+  hook never reads mail, and `events` only when no server is running.
+- **Setup is one account and one Keychain item.** Without `[mail] account`, `watch mail:` says
+  what to set.
+
+**Not built.** `mail:*`, `mail:unknown` and subject matches: All Mail is mostly newsletters and
+receipts, and a subject is a filter on text anyone can write (see "Watching a filter rather than
+a thing"). A thread (`mail:thread/<X-GM-THRID>`), once person watches have a week of logins
+behind them. IDLE: a connection held open per server and re-issued under 29 minutes, for a
+server built to sleep; revisit when five minutes is reported as late. XOAUTH2, for a Workspace
+whose admin disables app passwords. Another provider: the grammar is `mail`, but the host and
+All Mail stay Gmail's until one is asked for.
+
 ## Recall
 
 `inkling recall` searches `recall.db`, a local SQLite index of what readings

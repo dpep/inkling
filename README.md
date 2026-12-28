@@ -31,6 +31,8 @@ Inkling observes; it never acts. What to do about the news is up to whoever read
 - For Jira: Atlassian's `acli`, on `PATH` and authenticated.
 - For Slack: Claude Code logged in with its Slack connector. Each Slack read is a `claude -p` call
   through it, roughly 2¢.
+- For texts: macOS, with Full Disk Access for your terminal.
+- For mail: a Gmail account with an app password ([Mail](#mail)).
 
 You only need the ones for what you watch.
 
@@ -156,6 +158,7 @@ inkling watch https://acme.slack.com/archives/C0123ABCD/p1786596050245879
 inkling watch '#incidents' --ttl 7d  # a whole Slack channel
 inkling watch slack:dms --ttl 7d     # every DM to you; or slack:mentions
 inkling watch text:Pat --ttl 7d     # texts from a contact (macOS)
+inkling watch mail:Pat --ttl 7d     # Gmail from a contact, at any of their addresses
 inkling watch you/repo#44 --ttl 2h  # default is 72h; watching again can only extend it
 inkling watch                       # what's watched, and how long each has left before its TTL
 inkling unwatch 42                  # short forms work once it is watched; or --all
@@ -308,6 +311,38 @@ give it a longer `--ttl`.
 Inkling reads `~/Library/Messages/chat.db` and the Contacts databases, read-only, which needs Full
 Disk Access for the app inkling runs under, usually your terminal. Without it, `watch` says it
 could not read them.
+
+### Mail
+
+Gmail from one person: `mail:Pat` (a contact, matched by name as texts are) or
+`mail:pat@example.com`. A name takes every email address on the contact's card, and is shown
+with all of them, `mail:Pat Doe (pat@example.com, pat@work.example)`; an address gets the name
+when exactly one contact has it, `mail:pat@example.com (Pat Doe)`. `unwatch` takes the printed
+form back, or just `mail:Pat Doe`.
+
+The news is how many, never what they wrote:
+`mail:Pat Doe (pat@example.com, pat@work.example) | 2 messages`. Read them however the session
+reads Gmail. Inkling fetches only each new message's `From` header and keeps only its address,
+so a subject, a body or a display name a sender wrote never reaches a session. It reads All Mail,
+so archived and filtered mail counts; spam and trash don't.
+
+Mail is read every five minutes, with one login for every mail watch, over IMAP with TLS. Inkling
+only reads: it opens All Mail read-only (`EXAMINE`) and fetches headers without marking anything
+read (`BODY.PEEK`); it never sends, moves, deletes or flags. A read that fails, a wrong password
+say, waits five minutes, then ten, up to an hour, so it never hammers the account. Like a
+channel, a mail watch never finishes: give it a longer `--ttl`.
+
+Setup, once: turn on 2-Step Verification for the Google account, make an
+[app password](https://myaccount.google.com/apppasswords), and keep it in the Keychain, where
+inkling looks for it:
+
+```sh
+security add-generic-password -s inkling-gmail -a you@gmail.com -T /usr/bin/security -w
+inkling config set mail.account you@gmail.com
+```
+
+`-T /usr/bin/security` lets inkling read it without a Keychain dialog. Without `mail.account`,
+`watch mail:…` says to set it.
 
 ### Everyone in their own lane
 
@@ -545,6 +580,15 @@ Texts need no config. Their databases can be moved, for testing:
 [texts]
 # messages = "~/Library/Messages/chat.db"
 # contacts = "~/Library/Application Support/AddressBook"
+```
+
+Mail needs an account, and finds its app password with a command, never in the file:
+
+```toml
+[mail]
+account = "you@gmail.com"
+# password_command = "security find-generic-password -s inkling-gmail -a {account} -w"
+# server = "imaps://imap.gmail.com:993"   # imap:// only to a loopback address, for a test server
 ```
 
 Slack needs no config. Two optional settings, for when the defaults don't fit:

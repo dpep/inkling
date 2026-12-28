@@ -305,9 +305,12 @@ pub fn more(event: &Event) -> Option<String> {
                 "slack_search_public_and_private {what}{after} sort=timestamp"
             ))
         }
-        // Read with whatever the session reads texts with; inkling has no
-        // command of its own that prints them.
-        Reference::JiraIssue { .. } | Reference::Texts { .. } | Reference::AllTexts { .. } => None,
+        // Read with whatever the session reads texts or mail with; inkling
+        // has no command of its own that prints them.
+        Reference::JiraIssue { .. }
+        | Reference::Texts { .. }
+        | Reference::AllTexts { .. }
+        | Reference::Mail { .. } => None,
     }
 }
 

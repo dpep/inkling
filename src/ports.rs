@@ -6,7 +6,7 @@
 
 use crate::domain::model::{Reference, Source, State};
 use crate::domain::wait::CheckState;
-use crate::domain::watch::{Actors, Category, Discussion, FailedCheck, Head};
+use crate::domain::watch::{Actors, Category, Discussion, FailedCheck, Head, MailCursor};
 use chrono::{DateTime, Utc};
 use std::collections::BTreeMap;
 
@@ -31,6 +31,7 @@ const GITHUB_FAILED: &str = "github request failed: ";
 const JIRA_FAILED: &str = "jira request failed: ";
 const SLACK_FAILED: &str = "slack read failed: ";
 const TEXTS_FAILED: &str = "texts read failed: ";
+const MAIL_FAILED: &str = "mail read failed: ";
 
 impl ProviderError {
     /// How a failure of the provider that reads `reference` begins, so a
@@ -41,6 +42,7 @@ impl ProviderError {
             Source::Jira => JIRA_FAILED,
             Source::Slack => SLACK_FAILED,
             Source::Texts => TEXTS_FAILED,
+            Source::Mail => MAIL_FAILED,
         }
     }
 }
@@ -201,6 +203,23 @@ pub trait TextProvider {
     /// Messages from `senders` after row `after`, or with `None` just where
     /// the newest message is, for a baseline.
     fn read(&self, senders: Senders, after: Option<i64>) -> Result<TextStatus, RefError>;
+}
+
+/// What one read of the mailbox found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mailbox {
+    /// Where the next read starts.
+    pub newest: MailCursor,
+    /// Who each message after the place the read started is from, by UID:
+    /// their address, lowercased, and nothing else from the message.
+    pub arrived: BTreeMap<u32, String>,
+}
+
+/// Mail, read from the one account configured.
+pub trait MailProvider {
+    /// The sender of each message after `after`, or with `None`, or a cursor
+    /// from another UIDVALIDITY, just where the newest is, for a baseline.
+    fn read(&self, after: Option<MailCursor>) -> Result<Mailbox, RefError>;
 }
 
 /// Where a wait gets its readings.
